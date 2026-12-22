@@ -9,6 +9,8 @@ optimizer_runs = 200
 fs_permissions = [{ access = "read-write", path = "./" }]
 
 remappings = [
+    '@layerzerolabs/utils-upgradeable-evm-contracts/=vendor/@layerzerolabs/utils-upgradeable-evm-contracts/',
+    '@layerzerolabs/utils-evm-contracts/=vendor/@layerzerolabs/utils-evm-contracts/',
     '@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/',
     '@openzeppelin-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/',
     '@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/',

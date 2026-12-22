@@ -1,0 +1,31 @@
+{
+  "name": "@layerzerolabs/utils-evm-contracts",
+  "version": "1.2.84",
+  "private": false,
+  "description": "LayerZero Labs utility EVM contracts",
+  "license": "MIT",
+  "devDependencies": {
+    "@layerzerolabs/solhint-configuration": "1.2.84",
+    "@layerzerolabs/test-devtools-evm-foundry": "8.0.1",
+    "@layerzerolabs/toolbox-foundry": "^0.1.13",
+    "@layerzerolabs/vm-tooling-evm": "1.2.84",
+    "@openzeppelin/contracts": "^5.0.2",
+    "solhint": "^6.0.1"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "externalRepoConfig": {
+    "targets": [
+      "audit-external",
+      "everdawn-externalization",
+      "monorepo-external"
+    ]
+  },
+  "scripts": {
+    "clean": "rm -rf ./node_modules .turbo ./dist && pnpm generated:clean",
+    "generated:clean": "rm -rf ./artifacts* ./hh-cache* ./out ./cache",
+    "lint": "solhint --config solhint.config.js 'contracts/**/*.sol' --fix --noPrompt"
+  }
+}
