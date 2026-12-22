@@ -1,0 +1,66 @@
+{
+  "_note": "Inputs for script/oft-controls/UpgradeBatch.s.sol. Amounts are wei strings. An empty value or an empty list skips that call, and the script logs the skip. allowlistMode is empty, Blacklist or Whitelist; a non-Open mode needs escrow. The script reads live state and emits only calls that change it. Nothing in this file changes a chain by itself.",
+  "hyperEVM": {
+    "chainId": "999",
+    "adapter": "0x637De4A55cdD37700F9B54451B709b01040D48dF",
+    "token": "0xd8FC8F0b03eBA61F64D08B0bef69d80916E5DdA9",
+    "roleRegistry": "0x90102473a816A01A9fB0809F2289438B2e294F76",
+    "timelock": "0xA24aF73EaDD17997EeEdbEd36672e996544D2DE4",
+    "proposer": "0x2fC76670da4A6788f51DA6642D57549032f61e7C",
+    "salt": "beHYPE OFT controls v1",
+    "pauseUntilDuration": "",
+    "escrow": "",
+    "allowlistMode": "",
+    "aggregateInbound": { "limit": "", "window": "" },
+    "grants": {
+      "OFT_PAUSER_UNTIL": [],
+      "OFT_BLACKLISTER": [],
+      "OFT_WHITELISTER": [],
+      "OFT_MESSAGE_OPERATOR": [],
+      "OFT_EMERGENCY_GUARDIAN": []
+    },
+    "revokes": {
+      "PROTOCOL_PAUSER": [],
+      "PROTOCOL_ADMIN": []
+    },
+    "lanes": [
+      {
+        "name": "optimism",
+        "eid": 30111,
+        "outbound": { "limit": "", "window": "", "floor": "" },
+        "inbound": { "limit": "", "window": "", "floor": "" }
+      },
+      {
+        "name": "scroll",
+        "eid": 30214,
+        "outbound": { "limit": "", "window": "", "floor": "" },
+        "inbound": { "limit": "", "window": "", "floor": "" }
+      }
+    ]
+  },
+  "optimism": {
+    "chainId": "10",
+    "oft": "0xA519AfBc91986c0e7501d7e34968FEE51CD901aC",
+    "pauseUntilDuration": "",
+    "escrow": "",
+    "allowlistMode": "",
+    "grants": {
+      "PAUSER_UNTIL": [],
+      "BLACKLISTER": [],
+      "WHITELISTER": [],
+      "MESSAGE_OPERATOR": [],
+      "EMERGENCY_GUARDIAN": []
+    },
+    "revokes": {
+      "PROTOCOL_PAUSER": []
+    },
+    "lanes": [
+      {
+        "name": "hyperEVM",
+        "eid": 30367,
+        "outbound": { "limit": "", "window": "", "floor": "" },
+        "inbound": { "limit": "", "window": "", "floor": "" }
+      }
+    ]
+  }
+}
