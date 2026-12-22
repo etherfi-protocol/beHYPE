@@ -6,7 +6,15 @@ import {UUPSUpgradeable} from "@openzeppelin/contracts-upgradeable/proxy/utils/U
 import {IRoleRegistry} from "./interfaces/IRoleRegistry.sol";
 import {IBeHYPEToken} from "./interfaces/IBeHYPE.sol";
 
+interface IBridgePause {
+    function bridgePaused() external view returns (bool);
+}
+
 contract BeHYPE is IBeHYPEToken, ERC20PermitUpgradeable, UUPSUpgradeable {
+
+    error BridgePaused();
+
+    event OFTAdapterUpdated(address oftAdapter);
 
     /* ========== STATE VARIABLES ========== */
 
@@ -18,6 +26,15 @@ contract BeHYPE is IBeHYPEToken, ERC20PermitUpgradeable, UUPSUpgradeable {
     
     /// @dev Storage slot for hyperCore deployer address for linking with a HyperCore deployment
     bytes32 public constant HYPERCORE_DEPLOYER = keccak256("HyperCore deployer");
+
+    /// @custom:storage-location erc7201:etherfi.storage.BeHYPE.BridgePause
+    struct BridgePauseStorage {
+        address oftAdapter;
+    }
+
+    // ERC-7201 slot of "etherfi.storage.BeHYPE.BridgePause"
+    bytes32 private constant BRIDGE_PAUSE_STORAGE_LOCATION =
+        0x6ae7a6bf42db151dbde7fd9ad20d515c04b1f81a9246a354ec610697aeff4b00;
 
     /// @custom:oz-upgrades-unsafe-allow constructor
     constructor() {
@@ -41,8 +58,12 @@ contract BeHYPE is IBeHYPEToken, ERC20PermitUpgradeable, UUPSUpgradeable {
 
     /* ========== MAIN FUNCTIONS ========== */
 
+    /// @dev Reverts while the OFT adapter's bridge pause or timed pause is on, so a bridge incident
+    /// also stops new beHYPE from staking.
     function mint(address to, uint256 amount) external {
         if (msg.sender != stakingCore) revert Unauthorized();
+        address adapter = oftAdapter();
+        if (adapter != address(0) && IBridgePause(adapter).bridgePaused()) revert BridgePaused();
         _mint(to, amount);
     }
 
@@ -65,6 +86,21 @@ contract BeHYPE is IBeHYPEToken, ERC20PermitUpgradeable, UUPSUpgradeable {
         emit WithdrawManagerUpdated(withdrawManager);
     }
 
+    /// @notice Sets the OFT adapter whose pause also stops minting. Zero turns the check off.
+    function setOFTAdapter(address _oftAdapter) external {
+        roleRegistry.onlyProtocolUpgrader(msg.sender);
+        _getBridgePauseStorage().oftAdapter = _oftAdapter;
+
+        // The only external call is the RoleRegistry view check above (STATICCALL), which cannot
+        // reenter.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit OFTAdapterUpdated(_oftAdapter);
+    }
+
+    function oftAdapter() public view returns (address) {
+        return _getBridgePauseStorage().oftAdapter;
+    }
+
     function setFinalizer(address _finalizerUser) external {
         if (!roleRegistry.hasRole(roleRegistry.PROTOCOL_GUARDIAN(), msg.sender)) revert Unauthorized();
         
@@ -83,6 +119,12 @@ contract BeHYPE is IBeHYPEToken, ERC20PermitUpgradeable, UUPSUpgradeable {
             finalizerUser := sload(slot)
         }
         return finalizerUser;
+    }
+
+    function _getBridgePauseStorage() private pure returns (BridgePauseStorage storage $) {
+        assembly ("memory-safe") {
+            $.slot := BRIDGE_PAUSE_STORAGE_LOCATION
+        }
     }
 
     function _authorizeUpgrade(
