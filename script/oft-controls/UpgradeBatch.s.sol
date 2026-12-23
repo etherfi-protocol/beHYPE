@@ -46,11 +46,14 @@ interface ITimelockBatch {
  * Revoking a pauser key after the upgrade (F11), outside this batch:
  * - HyperEVM adapter: a PROTOCOL_GUARDIAN holder (the guardian Safe, 3-of-6) calls
  *   `revokePauser(account)`, with no timelock delay. This covers the adapter only: the key keeps
- *   PROTOCOL_PAUSER in the RoleRegistry, and can still pause the rest of beHYPE, until
- *   BeHYPETimelock revokes it there. BeHYPETimelock calls `restorePauser(account)` to undo it.
+ *   PROTOCOL_PAUSER in the RoleRegistry, and can still pause the rest of beHYPE, until the
+ *   RoleRegistry owner (BeHYPETimelock, 30 min delay) revokes it there. BeHYPETimelock calls
+ *   `restorePauser(account)` to undo it.
  * - OFT chains: the owner Safe calls `setRole(account, 1, false)` directly, with no delay (OP
  *   0x7646...ECFf and Scroll 0x3cD0...ECA3, both 4-of-7). The OFT has no revokePauser, because
- *   role 2 (UNPAUSER) is held only by the same Safe.
+ *   role 2 (UNPAUSER) is held only by the same Safe. If role 2 moves to a separate, faster key,
+ *   let a role 2 holder call the existing setRole with (account, 1, false) only; that measured
+ *   24,529 B, 47 B under EIP-170.
  */
 contract UpgradeBatch is GnosisHelpers, OFTControlsBatchBuilder {
     string internal constant OUT = "output/oft-controls/";
