@@ -136,6 +136,107 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
     }
 
     // ---------------------------------------------------------------------------------------------
+    // F11 pauser revoke
+    // ---------------------------------------------------------------------------------------------
+
+    function test_RevokePauser_OnlyGuardian() public {
+        address[4] memory callers = [pauser, operator, lister, user];
+        for (uint256 i = 0; i < callers.length; ++i) {
+            vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
+            vm.prank(callers[i]);
+            adapter.revokePauser(pauser);
+        }
+        vm.expectEmit(address(adapter));
+        emit BeHYPEOFTAdapter.PauserRevoked(pauser);
+        vm.prank(guardian);
+        adapter.revokePauser(pauser);
+        assertTrue(adapter.isPauserRevoked(pauser));
+    }
+
+    function test_RevokePauser_BlocksGlobalAndLanePause() public {
+        address otherPauser = makeAddr("otherPauser");
+        bytes32 pauserRole = roleRegistry.PROTOCOL_PAUSER();
+        vm.prank(admin);
+        roleRegistry.grantRole(pauserRole, otherPauser);
+        vm.prank(guardian);
+        adapter.revokePauser(pauser);
+
+        vm.startPrank(pauser);
+        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
+        adapter.pauseBridge();
+        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
+        adapter.setLanePaused(OP_EID, true);
+        vm.stopPrank();
+        assertTrue(roleRegistry.hasRole(pauserRole, pauser), "RoleRegistry is untouched");
+
+        vm.startPrank(otherPauser);
+        adapter.pauseBridge();
+        adapter.setLanePaused(OP_EID, true);
+        vm.stopPrank();
+        vm.startPrank(guardian);
+        adapter.unpauseBridge();
+        adapter.setLanePaused(OP_EID, false);
+        vm.stopPrank();
+        vm.prank(operator);
+        adapter.skip(Origin(OP_EID, peer, 1));
+        vm.prank(lister);
+        adapter.setBlacklisted(_params(user));
+        assertTrue(adapter.isBlacklisted(user));
+    }
+
+    function test_RevokePauser_RevertsForNonPauser() public {
+        vm.startPrank(guardian);
+        vm.expectRevert(abi.encodeWithSelector(BeHYPEOFTAdapter.NotPauser.selector, user));
+        adapter.revokePauser(user);
+        adapter.revokePauser(pauser);
+        vm.expectRevert(abi.encodeWithSelector(BeHYPEOFTAdapter.NotPauser.selector, pauser));
+        adapter.revokePauser(pauser);
+        vm.stopPrank();
+    }
+
+    function test_RestorePauser_OnlyAdminRestores() public {
+        vm.expectRevert(
+            abi.encodeWithSelector(BeHYPEOFTAdapter.PauserNotRevoked.selector, pauser)
+        );
+        vm.prank(admin);
+        adapter.restorePauser(pauser);
+        vm.prank(guardian);
+        adapter.revokePauser(pauser);
+
+        address[3] memory callers = [guardian, pauser, user];
+        for (uint256 i = 0; i < callers.length; ++i) {
+            vm.expectRevert(IRoleRegistry.OnlyProtocolUpgrader.selector);
+            vm.prank(callers[i]);
+            adapter.restorePauser(pauser);
+        }
+        vm.expectEmit(address(adapter));
+        emit BeHYPEOFTAdapter.PauserRestored(pauser);
+        vm.prank(admin);
+        adapter.restorePauser(pauser);
+        assertFalse(adapter.isPauserRevoked(pauser));
+
+        vm.startPrank(pauser);
+        adapter.pauseBridge();
+        adapter.setLanePaused(OP_EID, true);
+        vm.stopPrank();
+        assertTrue(adapter.paused());
+    }
+
+    /// @dev The revocation mapping lives in its own ERC-7201 namespace, so slot 0 and the
+    /// sequential slots after it stay as they were.
+    function test_Storage_RevokedPausersUseNamespace() public {
+        bytes32 root = keccak256(
+            abi.encode(uint256(keccak256("etherfi.storage.BeHYPEOFTAdapter.RevokedPausers")) - 1)
+        ) & ~bytes32(uint256(0xff));
+        assertEq(root, 0x160cb7cd1c4cf71c5d942ebf5738f67351e613fff921ef12145f8b2fa4da5300);
+        vm.prank(guardian);
+        adapter.revokePauser(pauser);
+        bytes32 entry = keccak256(abi.encode(pauser, root));
+        assertEq(vm.load(address(adapter), entry), bytes32(uint256(1)));
+        test_Storage_RoleRegistryStaysInSlotZero();
+    }
+
+    // ---------------------------------------------------------------------------------------------
     // F3 and F4 on the lockbox
     // ---------------------------------------------------------------------------------------------
 

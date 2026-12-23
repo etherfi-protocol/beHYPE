@@ -10,9 +10,10 @@ import {RateLimiterBaseUpgradeable} from
     "@layerzerolabs/utils-upgradeable-evm-contracts/contracts/rate-limiter/RateLimiterBaseUpgradeable.sol";
 
 /// @notice OFTAdapter uses a deployed ERC-20 token and SafeERC20 to interact with the OFTCore contract.
-/// @dev Roles come from the RoleRegistry: PROTOCOL_PAUSER pauses, PROTOCOL_GUARDIAN unpauses, the
-/// OFT_* roles edit the lists and run the endpoint operations, and the RoleRegistry owner
-/// (BeHYPETimelock) configures the LayerZero modules, so the upgrade batch can set them.
+/// @dev Roles come from the RoleRegistry: PROTOCOL_PAUSER pauses, PROTOCOL_GUARDIAN unpauses and
+/// revokes pausers on this adapter, the OFT_* roles edit the lists and run the endpoint
+/// operations, and the RoleRegistry owner (BeHYPETimelock) configures the LayerZero modules, so
+/// the upgrade batch can set them.
 contract BeHYPEOFTAdapter is
     OFTAdapterUpgradeable,
     UUPSUpgradeable,
@@ -20,7 +21,21 @@ contract BeHYPEOFTAdapter is
     OFTControls
 {
 
+    /// @custom:storage-location erc7201:etherfi.storage.BeHYPEOFTAdapter.RevokedPausers
+    struct RevokedPausersStorage {
+        mapping(address account => bool revoked) revoked;
+    }
+
+    // ERC-7201 slot of "etherfi.storage.BeHYPEOFTAdapter.RevokedPausers"
+    bytes32 private constant REVOKED_PAUSERS_STORAGE_LOCATION =
+        0x160cb7cd1c4cf71c5d942ebf5738f67351e613fff921ef12145f8b2fa4da5300;
+
+    event PauserRevoked(address indexed account);
+    event PauserRestored(address indexed account);
+
     error NotAuthorized();
+    error NotPauser(address account);
+    error PauserNotRevoked(address account);
 
     /// @notice Rate limiter id that counts every unlock across all source chains. EIDs are uint32.
     uint256 public constant AGGREGATE_INBOUND_ID = uint256(type(uint32).max) + 1;
@@ -82,7 +97,7 @@ contract BeHYPEOFTAdapter is
 
 
     function pauseBridge() external {
-        if (!roleRegistry.hasRole(roleRegistry.PROTOCOL_PAUSER(), msg.sender)) revert NotAuthorized();
+        _checkControlRole(ControlRole.PAUSER);
         _pause();
     }
 
@@ -90,12 +105,41 @@ contract BeHYPEOFTAdapter is
         if (!roleRegistry.hasRole(roleRegistry.PROTOCOL_GUARDIAN(), msg.sender)) revert NotAuthorized();
         _unpause();
     }
-    
+
+    /// @notice Stops `account` pausing this adapter, with PROTOCOL_GUARDIAN and no timelock delay.
+    /// @dev Only the RoleRegistry owner (BeHYPETimelock) can change RoleRegistry roles, so the
+    /// revocation is stored here and covers this adapter only: `account` keeps PROTOCOL_PAUSER for
+    /// the rest of beHYPE until the RoleRegistry owner revokes it.
+    function revokePauser(address account) external {
+        _checkControlRole(ControlRole.UNPAUSER);
+        bool pauser = roleRegistry.hasRole(roleRegistry.PROTOCOL_PAUSER(), account);
+        if (!pauser || isPauserRevoked(account)) revert NotPauser(account);
+        _getRevokedPausersStorage().revoked[account] = true;
+        // The calls before this are RoleRegistry views (STATICCALL), which cannot reenter.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit PauserRevoked(account);
+    }
+
+    /// @notice Lets a revoked pauser pause this adapter again. RoleRegistry owner only.
+    function restorePauser(address account) external {
+        _checkControlAdmin();
+        if (!isPauserRevoked(account)) revert PauserNotRevoked(account);
+        _getRevokedPausersStorage().revoked[account] = false;
+        // The calls before this are RoleRegistry views (STATICCALL), which cannot reenter.
+        // forge-lint: disable-next-line(reentrancy-events)
+        emit PauserRestored(account);
+    }
+
+    function isPauserRevoked(address account) public view returns (bool) {
+        return _getRevokedPausersStorage().revoked[account];
+    }
+
     function _checkControlAdmin() internal view override {
         roleRegistry.onlyProtocolUpgrader(msg.sender);
     }
 
     function _checkControlRole(ControlRole role) internal view override {
+        if (role == ControlRole.PAUSER && isPauserRevoked(msg.sender)) revert NotAuthorized();
         if (!roleRegistry.hasRole(_registryRole(role), msg.sender)) revert NotAuthorized();
     }
 
@@ -115,5 +159,11 @@ contract BeHYPEOFTAdapter is
         address /* newImplementation */
     ) internal view override {
         roleRegistry.onlyProtocolUpgrader(msg.sender);
+    }
+
+    function _getRevokedPausersStorage() private pure returns (RevokedPausersStorage storage $) {
+        assembly ("memory-safe") {
+            $.slot := REVOKED_PAUSERS_STORAGE_LOCATION
+        }
     }
 }

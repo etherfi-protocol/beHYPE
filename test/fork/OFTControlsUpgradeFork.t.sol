@@ -14,6 +14,7 @@ import {IAllowlist} from "@layerzerolabs/utils-evm-contracts/contracts/interface
 import {BeHYPE} from "src/BeHYPE.sol";
 import {BeHYPEOFT} from "src/BeHYPEOFT.sol";
 import {BeHYPEOFTAdapter} from "src/BeHYPEOFTAdapter.sol";
+import {IRoleRegistry} from "src/interfaces/IRoleRegistry.sol";
 import {OFTControls} from "src/OFTControls.sol";
 import {LanePause} from "src/LanePause.sol";
 import {
@@ -128,6 +129,8 @@ contract OFTControlsUpgradeForkTest is Test {
         _revert(s);
         _messageOperations(ADAPTER, OP_EID);
         _revert(s);
+        _revokeAndRestorePauser();
+        _revert(s);
         _globalPauseAndMintGate();
     }
 
@@ -155,6 +158,32 @@ contract OFTControlsUpgradeForkTest is Test {
         );
         _deliverOk(ADAPTER, SCROLL_EID, recipient, 50 ether);
         assertEq(IERC20Metadata(TOKEN).balanceOf(recipient), 5_050 ether);
+    }
+
+    /// @dev The guardian Safe revokes the live pauser EOA on the adapter at once; BeHYPETimelock
+    /// restores it. The RoleRegistry keeps the role throughout.
+    function _revokeAndRestorePauser() internal {
+        BeHYPEOFTAdapter adapter = BeHYPEOFTAdapter(ADAPTER);
+        bytes32 pauserRole = IRoleRegistry(ROLE_REGISTRY).PROTOCOL_PAUSER();
+        vm.prank(GUARDIAN_SAFE);
+        adapter.revokePauser(PAUSER_EOA);
+        vm.startPrank(PAUSER_EOA);
+        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
+        adapter.pauseBridge();
+        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
+        adapter.setLanePaused(OP_EID, true);
+        vm.stopPrank();
+        assertTrue(IRoleRegistry(ROLE_REGISTRY).hasRole(pauserRole, PAUSER_EOA));
+        _deliverOk(ADAPTER, OP_EID, recipient, 1 ether);
+
+        vm.expectRevert(IRoleRegistry.OnlyProtocolUpgrader.selector);
+        vm.prank(GUARDIAN_SAFE);
+        adapter.restorePauser(PAUSER_EOA);
+        vm.prank(TIMELOCK);
+        adapter.restorePauser(PAUSER_EOA);
+        vm.prank(PAUSER_EOA);
+        adapter.pauseBridge();
+        assertTrue(adapter.paused());
     }
 
     function _globalPauseAndMintGate() internal {
@@ -499,13 +528,15 @@ contract OFTControlsUpgradeForkTest is Test {
     /// @dev The ERC-7201 roots the new code uses must be empty on the live proxies before the
     /// upgrade.
     function _assertNamespacesEmpty(address proxy) internal view {
-        // LanePause, LayerZero allowlist, credit redirect and rate limiter, BeHYPE oftAdapter.
-        bytes32[5] memory roots = [
+        // LanePause, LayerZero allowlist, credit redirect and rate limiter, BeHYPE oftAdapter,
+        // adapter revoked pausers.
+        bytes32[6] memory roots = [
             bytes32(0x577f33f768867bf7be7ab5578f7e38d2935e0b65c888fda3acd8a5012107ba00),
             0xa9f917c522fb3fd8673bbc655e92a5c1f1ee3df7bf7ad06a1821b937d0205e00,
             0xb868bd7fc06fef88c81262b11fe9b85cff6f00e2736baf361fa258c33ba8cd00,
             0xfc4b3847e0649a09792d4c694ef28e20c43dde62a8b3de98eff85ccb4e1f3000,
-            0x6ae7a6bf42db151dbde7fd9ad20d515c04b1f81a9246a354ec610697aeff4b00
+            0x6ae7a6bf42db151dbde7fd9ad20d515c04b1f81a9246a354ec610697aeff4b00,
+            0x160cb7cd1c4cf71c5d942ebf5738f67351e613fff921ef12145f8b2fa4da5300
         ];
         for (uint256 i = 0; i < roots.length; ++i) {
             for (uint256 j = 0; j < 4; ++j) {

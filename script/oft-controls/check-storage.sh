@@ -16,13 +16,14 @@ BASE_REF="${BASE_REF:-origin/master}"
 CONFIG="config/oft-controls.json"
 CONTRACTS=("BeHYPEOFTAdapter" "BeHYPEOFT" "BeHYPE")
 # ERC-7201 roots the new code writes: LanePause, the LayerZero 4.0.27 allowlist, credit redirect and
-# rate limiter, and BeHYPE's oftAdapter slot.
+# rate limiter, BeHYPE's oftAdapter slot, and the adapter's revoked pausers.
 ROOTS=(
 	0x577f33f768867bf7be7ab5578f7e38d2935e0b65c888fda3acd8a5012107ba00
 	0xa9f917c522fb3fd8673bbc655e92a5c1f1ee3df7bf7ad06a1821b937d0205e00
 	0xb868bd7fc06fef88c81262b11fe9b85cff6f00e2736baf361fa258c33ba8cd00
 	0xfc4b3847e0649a09792d4c694ef28e20c43dde62a8b3de98eff85ccb4e1f3000
 	0x6ae7a6bf42db151dbde7fd9ad20d515c04b1f81a9246a354ec610697aeff4b00
+	0x160cb7cd1c4cf71c5d942ebf5738f67351e613fff921ef12145f8b2fa4da5300
 )
 ZERO=0x0000000000000000000000000000000000000000000000000000000000000000
 failures=0
