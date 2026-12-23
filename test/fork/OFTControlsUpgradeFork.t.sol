@@ -83,6 +83,7 @@ contract OFTControlsUpgradeForkTest is Test {
         assertEq(vm.load(ADAPTER, bytes32(0)), bytes32(uint256(uint160(ROLE_REGISTRY))));
         _assertNamespacesEmpty(ADAPTER);
         _assertNamespacesEmpty(TOKEN);
+        _assertScrollSendUnsupported(ADAPTER);
 
         address endpoint = address(BeHYPEOFTAdapter(ADAPTER).endpoint());
         address adapterImpl = address(new BeHYPEOFTAdapter(TOKEN, endpoint));
@@ -112,7 +113,10 @@ contract OFTControlsUpgradeForkTest is Test {
 
     function _hyperEVMControls() internal {
         uint256 s = vm.snapshotState();
-        _sendAndDeliver(ADAPTER, OP_EID);
+        _everyLiveLaneWorks(ADAPTER, OP_EID, SCROLL_EID);
+        _assertScrollSendUnsupported(ADAPTER);
+        _revert(s);
+        _unconfiguredLaneReverts(ADAPTER, HYPE_OWNER_SAFE);
         _revert(s);
         _escrowAndBlacklist(ADAPTER, OP_EID);
         _revert(s);
@@ -205,7 +209,9 @@ contract OFTControlsUpgradeForkTest is Test {
         }
 
         uint256 s = vm.snapshotState();
-        _sendAndDeliver(OP_OFT, HYPE_EID);
+        _everyLiveLaneWorks(OP_OFT, HYPE_EID, 0);
+        _revert(s);
+        _unconfiguredLaneReverts(OP_OFT, OP_OWNER_SAFE);
         _revert(s);
         _escrowAndBlacklist(OP_OFT, HYPE_EID);
         _revert(s);
@@ -220,10 +226,51 @@ contract OFTControlsUpgradeForkTest is Test {
     // Controls shared by both chains
     // ---------------------------------------------------------------------------------------------
 
+    /// @dev Right after the upgrade step, every live lane (nonzero peer) works, so the batch
+    /// configured each LayerZero rate limit id. `scroll` is 0 when the app has no Scroll lane.
+    /// LayerZero's executor no longer serves Scroll (see _assertScrollSendUnsupported), so the
+    /// Scroll lane is checked on receive only.
+    function _everyLiveLaneWorks(address app, uint32 lane, uint32 scroll) internal {
+        assertNotEq(OFTControlsApp(app).peers(lane), bytes32(0));
+        _sendAndDeliver(app, lane);
+        if (scroll == 0) return;
+        assertNotEq(OFTControlsApp(app).peers(scroll), bytes32(0));
+        IERC20Metadata token = IERC20Metadata(OFTControlsApp(app).token());
+        uint256 received = token.balanceOf(recipient);
+        _deliverOk(app, scroll, recipient, 1 ether);
+        assertEq(token.balanceOf(recipient), received + 1 ether);
+    }
+
+    /// @dev Sends to Scroll fail at the live executor before and after the upgrade.
+    function _assertScrollSendUnsupported(address app) internal {
+        SendParam memory params = _sendParam(SCROLL_EID, 1 ether);
+        (bool ok, bytes memory reason) =
+            app.staticcall(abi.encodeCall(OFTControlsApp.quoteSend, (params, false)));
+        assertFalse(ok);
+        assertEq(reason, abi.encodeWithSignature("Executor_EidNotSupported(uint32)", SCROLL_EID));
+    }
+
+    /// @dev A lane the batch did not configure stays closed: LayerZero blocks an inactive id.
+    function _unconfiguredLaneReverts(address app, address owner) internal {
+        uint32 eid = 30101;
+        assertEq(OFTControlsApp(app).peers(eid), bytes32(0));
+        vm.prank(owner);
+        OFTControlsApp(app).setPeer(eid, bytes32(uint256(uint160(makeAddr("unconfigured")))));
+        _fund(app, holder, 10 ether);
+        bytes memory blocked =
+            abi.encodeWithSelector(IRateLimiter.RateLimitExceeded.selector, 0, 1 ether);
+        // `_debit` runs the rate limit before the endpoint charges a fee, so no quote is needed.
+        vm.expectRevert(blocked);
+        vm.prank(holder);
+        OFTControlsApp(app).send(_sendParam(eid, 1 ether), MessagingFee(0, 0), holder);
+        assertEq(_deliverReason(app, eid, recipient, 1 ether), blocked);
+    }
+
     /// @dev quoteSend and send through the real endpoint, then a delivery through
     /// EndpointV2.lzReceive.
     function _sendAndDeliver(address app, uint32 eid) internal {
         IERC20Metadata token = IERC20Metadata(OFTControlsApp(app).token());
+        uint256 received = token.balanceOf(recipient);
         SendParam memory params = _sendParam(eid, 1 ether);
         MessagingFee memory fee = OFTControlsApp(app).quoteSend(params, false);
         assertGt(fee.nativeFee, 0);
@@ -237,7 +284,7 @@ contract OFTControlsUpgradeForkTest is Test {
         assertEq(token.balanceOf(holder), balance - 1 ether);
 
         _deliverOk(app, eid, recipient, 2 ether);
-        assertEq(token.balanceOf(recipient), 2 ether);
+        assertEq(token.balanceOf(recipient), received + 2 ether);
     }
 
     function _escrowAndBlacklist(address app, uint32 eid) internal {
@@ -518,4 +565,5 @@ interface OFTControlsApp {
         payable
         returns (MessagingReceipt memory, OFTReceipt memory);
     function pauseBridge() external;
+    function setPeer(uint32 eid, bytes32 peer) external;
 }
