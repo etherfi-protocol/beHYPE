@@ -42,6 +42,15 @@ interface ITimelockBatch {
  *
  * Inputs come from config/oft-controls.json (OFT_CONTROLS_CONFIG overrides the path). Bundles go
  * to output/oft-controls/. Never run it with --broadcast: it only writes files and simulates.
+ *
+ * Revoking a pauser key after the upgrade (F11), outside this batch:
+ * - HyperEVM adapter: a PROTOCOL_GUARDIAN holder (the guardian Safe, 3-of-6) calls
+ *   `revokePauser(account)`, with no timelock delay. This covers the adapter only: the key keeps
+ *   PROTOCOL_PAUSER in the RoleRegistry, and can still pause the rest of beHYPE, until
+ *   BeHYPETimelock revokes it there. BeHYPETimelock calls `restorePauser(account)` to undo it.
+ * - OFT chains: the owner Safe calls `setRole(account, 1, false)` directly, with no delay (OP
+ *   0x7646...ECFf and Scroll 0x3cD0...ECA3, both 4-of-7). The OFT has no revokePauser, because
+ *   role 2 (UNPAUSER) is held only by the same Safe.
  */
 contract UpgradeBatch is GnosisHelpers, OFTControlsBatchBuilder {
     string internal constant OUT = "output/oft-controls/";
