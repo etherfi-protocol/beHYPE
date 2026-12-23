@@ -7,7 +7,7 @@ import {IRoleRegistry} from "./interfaces/IRoleRegistry.sol";
 import {IBeHYPEToken} from "./interfaces/IBeHYPE.sol";
 
 interface IBridgePause {
-    function bridgePaused() external view returns (bool);
+    function paused() external view returns (bool);
 }
 
 contract BeHYPE is IBeHYPEToken, ERC20PermitUpgradeable, UUPSUpgradeable {
@@ -58,12 +58,12 @@ contract BeHYPE is IBeHYPEToken, ERC20PermitUpgradeable, UUPSUpgradeable {
 
     /* ========== MAIN FUNCTIONS ========== */
 
-    /// @dev Reverts while the OFT adapter's bridge pause or timed pause is on, so a bridge incident
-    /// also stops new beHYPE from staking.
+    /// @dev Reverts while the OFT adapter's global bridge pause is on, so a bridge incident also
+    /// stops new beHYPE from staking.
     function mint(address to, uint256 amount) external {
         if (msg.sender != stakingCore) revert Unauthorized();
         address adapter = oftAdapter();
-        if (adapter != address(0) && IBridgePause(adapter).bridgePaused()) revert BridgePaused();
+        if (adapter != address(0) && IBridgePause(adapter).paused()) revert BridgePaused();
         _mint(to, amount);
     }
 

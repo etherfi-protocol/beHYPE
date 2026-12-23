@@ -23,6 +23,12 @@ remappings = [
     'solidity-bytes-utils/=lib/solidity-bytes-utils/',
 ]
 
+[lint]
+# LanePause.sol is shared byte for byte across the OFT repos, so it carries no inline lint
+# directives. Its one finding is reentrancy-events after the callers' RoleRegistry view checks
+# (STATICCALL), which cannot reenter.
+ignore = ["src/LanePause.sol"]
+
 [rpc_endpoints]
 mainnet = "${MAINNET_RPC_URL}"
 testnet = "${TESTNET_RPC_URL}"

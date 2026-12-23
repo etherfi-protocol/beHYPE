@@ -5,11 +5,15 @@ import {BaseTest, UUPSProxy, BeHYPE, BeHYPEOFTAdapter, IRoleRegistry} from "./Ba
 import {SendParam, MessagingFee} from "lib/devtools/packages/oft-evm/contracts/interfaces/IOFT.sol";
 import {PausableUpgradeable} from "lib/openzeppelin-contracts-upgradeable/contracts/utils/PausableUpgradeable.sol";
 import {Origin} from "lib/devtools/packages/oapp-evm/contracts/oapp/OAppReceiver.sol";
+import {IRateLimiter} from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/IRateLimiter.sol";
 
 contract BeHYPEOFTAdapterTest is BaseTest {
     
     function setUp() public override {
         super.setUp();
+        // Rate limiter ids start closed; these tests do not cover limits, so turn the limiter off.
+        vm.prank(admin);
+        beHYPEOFTAdapter.setRateLimitGlobalConfig(IRateLimiter.RateLimitGlobalConfig(false, true));
     }
 
     function test_Configuration() public {

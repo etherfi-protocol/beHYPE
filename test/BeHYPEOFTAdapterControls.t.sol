@@ -1,29 +1,29 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
-import {BaseTest, BeHYPEOFTAdapter} from "test/Base.t.sol";
-import {OFTControls} from "src/OFTControls.sol";
-import {PausableUntil} from "src/lib/PausableUntil.sol";
-import {PairwiseRateLimiter} from "src/lib/PairwiseRateLimiter.sol";
+import {BaseTest, BeHYPEOFTAdapter, IRoleRegistry} from "test/Base.t.sol";
+import {LanePause} from "src/LanePause.sol";
 import {IAllowlist} from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/IAllowlist.sol";
+import {
+    ICreditRedirect
+} from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/ICreditRedirect.sol";
+import {
+    IRateLimiter
+} from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/IRateLimiter.sol";
 import {SendParam, MessagingFee} from "@layerzerolabs/oft-evm/contracts/interfaces/IOFT.sol";
 import {
     Origin
 } from "@layerzerolabs/lz-evm-protocol-v2/contracts/interfaces/ILayerZeroEndpointV2.sol";
-import {
-    OwnableUpgradeable
-} from "@openzeppelin/contracts-upgradeable/access/OwnableUpgradeable.sol";
 import {ControlsEndpointMock} from "test/mock/ControlsEndpointMock.sol";
 
-/// @dev Unit tests for the adapter-specific controls: RoleRegistry role mapping, the aggregate
-/// inbound cap and pauser revocation.
+/// @dev Unit tests for the adapter: RoleRegistry role mapping, the RoleRegistry owner as module
+/// admin, and the aggregate inbound limit.
 contract BeHYPEOFTAdapterControlsTest is BaseTest {
     uint32 internal constant OP_EID = 30111;
     uint32 internal constant SCROLL_EID = 30214;
 
     BeHYPEOFTAdapter internal adapter;
-    address internal timedPauser = makeAddr("timedPauser");
-    address internal emergencyGuardian = makeAddr("emergencyGuardian");
+    uint256 internal aggregateId;
     address internal operator = makeAddr("operator");
     address internal lister = makeAddr("lister");
     address internal escrowAccount = makeAddr("escrow");
@@ -31,25 +31,23 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
     uint64 internal inboundNonce;
 
     function setUp() public override {
-        // A chain-like clock: the timed-pause cooldown counts from timestamp zero for a first
-        // pause.
-        vm.warp(1_766_000_000);
         super.setUp();
         adapter = beHYPEOFTAdapter;
+        aggregateId = adapter.AGGREGATE_INBOUND_ID();
         vm.etch(address(lzEndpoint), address(new ControlsEndpointMock()).code);
 
         vm.startPrank(admin);
-        roleRegistry.grantRole(adapter.OFT_PAUSER_UNTIL(), timedPauser);
-        roleRegistry.grantRole(adapter.OFT_EMERGENCY_GUARDIAN(), emergencyGuardian);
         roleRegistry.grantRole(adapter.OFT_MESSAGE_OPERATOR(), operator);
         roleRegistry.grantRole(adapter.OFT_BLACKLISTER(), lister);
         roleRegistry.grantRole(adapter.OFT_WHITELISTER(), lister);
+        adapter.setRateLimitConfigs(_limit(OP_EID, 100 ether, 100 ether));
+        adapter.setRateLimitConfigs(_limit(SCROLL_EID, 100 ether, 100 ether));
+        adapter.setRateLimitConfigs(_limit(aggregateId, 0, 150 ether));
         vm.stopPrank();
 
         vm.startPrank(guardian);
         adapter.setPeer(OP_EID, peer);
         adapter.setPeer(SCROLL_EID, peer);
-        adapter.setPauseUntilDuration(8 hours);
         vm.stopPrank();
 
         _mintTokens(address(adapter), 1_000 ether);
@@ -57,10 +55,6 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         vm.prank(user);
         beHYPE.approve(address(adapter), type(uint256).max);
     }
-
-    // ---------------------------------------------------------------------------------------------
-    // Storage and defaults
-    // ---------------------------------------------------------------------------------------------
 
     function test_Storage_RoleRegistryStaysInSlotZero() public view {
         assertEq(
@@ -71,44 +65,47 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         }
     }
 
+    function test_AggregateId_IsOutsideEidRange() public view {
+        assertGt(aggregateId, type(uint32).max);
+        assertNotEq(aggregateId, adapter.GLOBAL_STATE_ID());
+    }
+
     function test_Defaults_SendAndReceiveWork() public {
         _send(user, 10 ether, OP_EID);
         _receive(OP_EID, user2, 5 ether);
         assertEq(beHYPE.balanceOf(user2), 5 ether);
-        assertFalse(adapter.bridgePaused());
     }
 
     // ---------------------------------------------------------------------------------------------
-    // F6 role mapping through the RoleRegistry
+    // Roles
     // ---------------------------------------------------------------------------------------------
 
-    function test_Roles_TimedPauseUsesOftPauserUntil() public {
-        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        vm.prank(pauser);
-        adapter.pauseBridgeUntil();
-
-        vm.prank(timedPauser);
-        adapter.pauseBridgeUntil();
-        assertTrue(adapter.bridgePaused());
-
-        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        vm.prank(timedPauser);
-        adapter.unpauseBridgeUntil();
-        vm.prank(guardian);
-        adapter.unpauseBridgeUntil();
-        assertFalse(adapter.bridgePaused());
+    function test_Admin_IsRoleRegistryOwner() public {
+        vm.startPrank(guardian);
+        vm.expectRevert(IRoleRegistry.OnlyProtocolUpgrader.selector);
+        adapter.setRateLimitConfigs(_limit(OP_EID, 1, 1));
+        vm.expectRevert(IRoleRegistry.OnlyProtocolUpgrader.selector);
+        adapter.setAllowlistMode(IAllowlist.AllowlistMode.Blacklist);
+        vm.expectRevert(IRoleRegistry.OnlyProtocolUpgrader.selector);
+        adapter.setCreditRedirectConfig(
+            ICreditRedirect.CreditRedirectConfig(address(adapter), escrowAccount)
+        );
+        vm.expectRevert(IRoleRegistry.OnlyProtocolUpgrader.selector);
+        adapter.setRateLimitGlobalConfig(IRateLimiter.RateLimitGlobalConfig(false, true));
+        vm.expectRevert(IRoleRegistry.OnlyProtocolUpgrader.selector);
+        adapter.checkpointRateLimits(new uint256[](0));
+        vm.stopPrank();
     }
 
     function test_Roles_LanePauseUsesProtocolPauserAndGuardian() public {
         vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        vm.prank(timedPauser);
+        vm.prank(guardian);
         adapter.setLanePaused(OP_EID, true);
-
         vm.prank(pauser);
         adapter.setLanePaused(OP_EID, true);
-        vm.expectRevert(abi.encodeWithSelector(OFTControls.LanePaused.selector, OP_EID));
+        vm.expectRevert(abi.encodeWithSelector(LanePause.LanePaused.selector, OP_EID));
         _send(user, 1 ether, OP_EID);
-        vm.expectRevert(abi.encodeWithSelector(OFTControls.LanePaused.selector, OP_EID));
+        vm.expectRevert(abi.encodeWithSelector(LanePause.LanePaused.selector, OP_EID));
         _receive(OP_EID, user2, 1 ether);
         _send(user, 1 ether, SCROLL_EID);
 
@@ -120,64 +117,38 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         _send(user, 1 ether, OP_EID);
     }
 
-    function test_Roles_NewControlsRejectOtherRoles() public {
+    function test_Roles_ListsAndMessageOperations() public {
         Origin memory origin = Origin(OP_EID, peer, 1);
         vm.startPrank(guardian);
         vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
         adapter.skip(origin);
         vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        adapter.blockPathway(OP_EID, true);
+        adapter.setBlacklisted(_params(user));
         vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        adapter.setBlacklisted(_params(user, true));
-        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        adapter.setWhitelisted(_params(user, true));
-        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        adapter.lowerRateLimit(OP_EID, true, 1 ether);
+        adapter.setWhitelisted(_params(user));
         vm.stopPrank();
 
         vm.prank(operator);
         adapter.skip(origin);
-        vm.prank(emergencyGuardian);
-        adapter.blockPathway(OP_EID, true);
-        assertEq(
-            ControlsEndpointMock(address(lzEndpoint)).receiveLibrary(address(adapter), OP_EID),
-            ControlsEndpointMock(address(lzEndpoint)).blockedLibrary()
-        );
-    }
-
-    function test_Roles_OwnerFunctionsRejectRoleHolders() public {
-        vm.startPrank(admin);
-        vm.expectRevert(
-            abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, admin)
-        );
-        adapter.setRateLimit(OP_EID, true, 1 ether, 1 hours);
-        vm.expectRevert(
-            abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, admin)
-        );
-        adapter.setAggregateInboundCap(1 ether, 1 hours);
-        vm.expectRevert(
-            abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, admin)
-        );
-        adapter.setEscrow(escrowAccount);
-        vm.expectRevert(
-            abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, admin)
-        );
-        adapter.setPauseUntilDuration(1 days);
-        vm.stopPrank();
+        vm.prank(lister);
+        adapter.setBlacklisted(_params(user));
+        assertTrue(adapter.isBlacklisted(user));
     }
 
     // ---------------------------------------------------------------------------------------------
-    // F3, F4 and F7 on the lockbox
+    // F3 and F4 on the lockbox
     // ---------------------------------------------------------------------------------------------
 
     function test_Blacklist_BlocksSenderAndEscrowsUnlocks() public {
-        vm.startPrank(guardian);
-        adapter.setEscrow(escrowAccount);
+        vm.startPrank(admin);
+        adapter.setCreditRedirectConfig(
+            ICreditRedirect.CreditRedirectConfig(address(adapter), escrowAccount)
+        );
         adapter.setAllowlistMode(IAllowlist.AllowlistMode.Blacklist);
         vm.stopPrank();
         vm.startPrank(lister);
-        adapter.setBlacklisted(_params(user, true));
-        adapter.setBlacklisted(_params(user2, true));
+        adapter.setBlacklisted(_params(user));
+        adapter.setBlacklisted(_params(user2));
         vm.stopPrank();
 
         vm.expectRevert(
@@ -186,151 +157,80 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
             )
         );
         _send(user, 1 ether, OP_EID);
-
         _receive(OP_EID, user2, 3 ether);
         assertEq(beHYPE.balanceOf(user2), 0);
         assertEq(beHYPE.balanceOf(escrowAccount), 3 ether);
     }
 
-    function test_LaneRateLimits_OnLockbox() public {
-        vm.startPrank(guardian);
-        adapter.setRateLimit(OP_EID, false, 5 ether, 1 hours);
-        adapter.setRateLimit(OP_EID, true, 2 ether, 1 hours);
-        vm.stopPrank();
+    // ---------------------------------------------------------------------------------------------
+    // F7 lane limits and F10 aggregate inbound
+    // ---------------------------------------------------------------------------------------------
 
+    function test_LaneLimits_OnLockbox() public {
+        vm.prank(admin);
+        adapter.setRateLimitConfigs(_limit(OP_EID, 5 ether, 2 ether));
         _send(user, 5 ether, OP_EID);
-        vm.expectRevert(PairwiseRateLimiter.OutboundRateLimitExceeded.selector);
+        vm.expectRevert(_exceeded(0, 1 ether));
         _send(user, 1 ether, OP_EID);
-
         _receive(OP_EID, user2, 2 ether);
-        vm.expectRevert(PairwiseRateLimiter.InboundRateLimitExceeded.selector);
+        vm.expectRevert(_exceeded(0, 1 ether));
         _receive(OP_EID, user2, 1 ether);
     }
 
-    // ---------------------------------------------------------------------------------------------
-    // F10 aggregate inbound cap
-    // ---------------------------------------------------------------------------------------------
-
-    function test_AggregateInboundCap_LimitsAllLanesTogether() public {
-        vm.startPrank(guardian);
-        adapter.setRateLimit(OP_EID, true, 10 ether, 1 hours);
-        adapter.setRateLimit(SCROLL_EID, true, 10 ether, 1 hours);
-        adapter.setAggregateInboundCap(12 ether, 1 hours);
-        vm.stopPrank();
-
-        _receive(OP_EID, user2, 8 ether);
-        vm.expectRevert(BeHYPEOFTAdapter.AggregateInboundCapExceeded.selector);
-        _receive(SCROLL_EID, user2, 5 ether);
-        _receive(SCROLL_EID, user2, 4 ether);
-
-        (uint256 inFlight, uint256 available) = adapter.getAggregateAmountCanBeReceived();
-        assertEq(inFlight, 12 ether);
+    function test_AggregateInbound_LimitsAllLanesTogether() public {
+        _receive(OP_EID, user2, 100 ether);
+        vm.expectRevert(_exceeded(50 ether, 60 ether));
+        _receive(SCROLL_EID, user2, 60 ether);
+        _receive(SCROLL_EID, user2, 50 ether);
+        (,, uint256 used, uint256 available) = adapter.getRateLimitUsages(aggregateId);
+        assertEq(used, 150 ether);
         assertEq(available, 0);
         vm.warp(vm.getBlockTimestamp() + 1 hours);
-        _receive(SCROLL_EID, user2, 5 ether);
+        _receive(SCROLL_EID, user2, 50 ether);
     }
 
-    function test_AggregateInboundCap_DoesNotLimitSends() public {
-        vm.prank(guardian);
-        adapter.setAggregateInboundCap(1 ether, 1 hours);
+    function test_AggregateInbound_DoesNotLimitSends() public {
+        vm.prank(admin);
+        adapter.setRateLimitConfigs(_limit(aggregateId, 0, 1 ether));
         _send(user, 50 ether, OP_EID);
     }
 
-    function test_AggregateInboundCap_ZeroWindowTurnsItOff() public {
-        vm.startPrank(guardian);
-        adapter.setAggregateInboundCap(1 ether, 1 hours);
-        adapter.setAggregateInboundCap(0, 0);
-        vm.stopPrank();
-        _receive(OP_EID, user2, 50 ether);
-        (, uint256 available) = adapter.getAggregateAmountCanBeReceived();
-        assertEq(available, type(uint256).max);
-    }
-
-    function test_AggregateInboundCap_RejectsLimitWithoutWindow() public {
-        vm.expectRevert(BeHYPEOFTAdapter.InvalidAggregateInboundCap.selector);
-        vm.prank(guardian);
-        adapter.setAggregateInboundCap(1 ether, 0);
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // F9 guardian lowers a lane limit
-    // ---------------------------------------------------------------------------------------------
-
-    function test_LowerRateLimit_EmergencyGuardianDownToFloor() public {
-        vm.startPrank(guardian);
-        adapter.setRateLimit(OP_EID, true, 100 ether, 1 hours);
-        adapter.setRateLimitFloor(OP_EID, true, 5 ether);
-        vm.stopPrank();
-        vm.expectRevert(PairwiseRateLimiter.InvalidRateLimit.selector);
-        vm.prank(emergencyGuardian);
-        adapter.lowerRateLimit(OP_EID, true, 4 ether);
-        vm.prank(emergencyGuardian);
-        adapter.lowerRateLimit(OP_EID, true, 5 ether);
-        assertEq(adapter.rateLimits(OP_EID, true).limit, 5 ether);
-    }
-
-    // ---------------------------------------------------------------------------------------------
-    // F11 pauser revocation
-    // ---------------------------------------------------------------------------------------------
-
-    function test_RevokePauser_BlocksGlobalAndLanePause() public {
-        vm.expectEmit(address(adapter));
-        emit BeHYPEOFTAdapter.PauserRevocationSet(pauser, false, true);
-        vm.prank(guardian);
-        adapter.revokePauser(pauser, false);
-        assertTrue(adapter.isPauserRevoked(pauser, false));
-        assertTrue(roleRegistry.hasRole(roleRegistry.PROTOCOL_PAUSER(), pauser));
-
-        vm.startPrank(pauser);
-        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        adapter.pauseBridge();
-        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        adapter.setLanePaused(OP_EID, true);
-        vm.stopPrank();
-
-        vm.prank(guardian);
-        adapter.restorePauser(pauser, false);
-        vm.prank(pauser);
-        adapter.pauseBridge();
-        assertTrue(adapter.paused());
-    }
-
-    function test_RevokePauser_TimedOnlyBlocksTimedPause() public {
-        vm.prank(guardian);
-        adapter.revokePauser(timedPauser, true);
-        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        vm.prank(timedPauser);
-        adapter.pauseBridgeUntil();
-        assertFalse(adapter.isPauserRevoked(pauser, false));
-        vm.prank(pauser);
-        adapter.pauseBridge();
-    }
-
-    function test_RevokePauser_Reverts() public {
-        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        vm.prank(pauser);
-        adapter.revokePauser(pauser, false);
-
-        vm.prank(guardian);
-        adapter.revokePauser(pauser, false);
-        vm.expectRevert(
-            abi.encodeWithSelector(OwnableUpgradeable.OwnableUnauthorizedAccount.selector, admin)
-        );
+    /// @dev An inactive aggregate config closes every inbound lane, so the upgrade batch sets it.
+    function test_AggregateInbound_UnconfiguredClosesReceives() public {
+        IRateLimiter.SetRateLimitConfigParam[] memory off = _limit(aggregateId, 0, 0);
+        off[0].config.active = false;
         vm.prank(admin);
-        adapter.restorePauser(pauser, false);
+        adapter.setRateLimitConfigs(off);
+        vm.expectRevert(_exceeded(0, 1 ether));
+        _receive(OP_EID, user2, 1 ether);
     }
 
     // ---------------------------------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------------------------------
 
-    function _params(address account, bool enabled)
+    /// @dev Outbound is off when `outbound` is zero, so the aggregate id only limits inbound.
+    function _limit(uint256 id, uint96 outbound, uint96 inbound)
+        internal
+        pure
+        returns (IRateLimiter.SetRateLimitConfigParam[] memory p)
+    {
+        p = new IRateLimiter.SetRateLimitConfigParam[](1);
+        p[0] = IRateLimiter.SetRateLimitConfigParam(
+            id,
+            IRateLimiter.RateLimitConfig(
+                true, outbound != 0, true, false, false, outbound, inbound, 1 hours, 1 hours
+            )
+        );
+    }
+
+    function _params(address account)
         internal
         pure
         returns (IAllowlist.SetAllowlistParam[] memory p)
     {
         p = new IAllowlist.SetAllowlistParam[](1);
-        p[0] = IAllowlist.SetAllowlistParam(account, enabled);
+        p[0] = IAllowlist.SetAllowlistParam(account, true);
     }
 
     function _send(address from, uint256 amount, uint32 dstEid) internal {
@@ -343,13 +243,19 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
     function _receive(uint32 srcEid, address to, uint256 amount) internal {
         bytes memory message =
             abi.encodePacked(bytes32(uint256(uint160(to))), uint64(amount / 1e12));
+        ++inboundNonce;
         vm.prank(address(lzEndpoint));
         adapter.lzReceive(
-            Origin(srcEid, peer, ++inboundNonce),
+            Origin(srcEid, peer, inboundNonce),
             bytes32(uint256(inboundNonce)),
             message,
             address(0),
             ""
         );
+    }
+
+    function _exceeded(uint256 available, uint256 requested) internal pure returns (bytes memory) {
+        bytes4 selector = IRateLimiter.RateLimitExceeded.selector;
+        return abi.encodeWithSelector(selector, available, requested);
     }
 }
