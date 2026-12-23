@@ -1,14 +1,14 @@
 {
   "name": "@layerzerolabs/utils-evm-contracts",
-  "version": "1.2.84",
+  "version": "4.0.27",
   "private": false,
   "description": "LayerZero Labs utility EVM contracts",
   "license": "MIT",
   "devDependencies": {
-    "@layerzerolabs/solhint-configuration": "1.2.84",
+    "@layerzerolabs/solhint-configuration": "4.0.27",
     "@layerzerolabs/test-devtools-evm-foundry": "8.0.1",
     "@layerzerolabs/toolbox-foundry": "^0.1.13",
-    "@layerzerolabs/vm-tooling-evm": "1.2.84",
+    "@layerzerolabs/vm-tooling-evm": "4.0.27",
     "@openzeppelin/contracts": "^5.0.2",
     "solhint": "^6.0.1"
   },
