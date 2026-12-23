@@ -2,6 +2,12 @@
 pragma solidity ^0.8.24;
 
 import {Script, console} from "forge-std/Script.sol";
+import {
+    IRateLimiter
+} from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/IRateLimiter.sol";
+import {
+    RateLimiterUtils
+} from "@layerzerolabs/utils-upgradeable-evm-contracts/contracts/rate-limiter/libs/RateLimiterUtils.sol";
 
 interface ITimelockRoles {
     function getMinDelay() external view returns (uint256);
@@ -16,10 +22,12 @@ interface IOwnedApp {
 
 /**
  * @notice Builds the calls that move the beHYPE OFTs to the controls implementation. Every call
- * comes from live state: a call is emitted only when the value on chain differs from the config, so
- * no call is a no-op that could revert at execution. An empty config value skips its call.
- * @dev Read-only. UpgradeBatch.s.sol writes the calls to Safe bundles, and the fork tests run them
- * through the real timelock and Safes.
+ * comes from live state: a call is emitted only when the value on chain differs from the config.
+ * Roles, escrow and mode are optional; an empty value skips the call.
+ * @dev LayerZero closes a rate limit id with no active config in both directions. The builder
+ * therefore requires a config for every lane in the file (or `closed: true`) and, on HyperEVM, for
+ * the aggregate inbound id, and puts them in the same batch as the upgrade. Read-only:
+ * UpgradeBatch.s.sol writes the calls to Safe bundles and the fork tests run them.
  */
 contract OFTControlsBatchBuilder is Script {
     struct Call {
@@ -29,11 +37,9 @@ contract OFTControlsBatchBuilder is Script {
     }
 
     struct HyperEVMPlan {
-        Call[] timelockCalls;
-        Call[] ownerCalls;
+        Call[] calls;
         address timelock;
         address proposer;
-        address owner;
         uint256 delay;
         bytes32 salt;
     }
@@ -42,11 +48,13 @@ contract OFTControlsBatchBuilder is Script {
         0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc;
     bytes32 internal constant PROPOSER_ROLE = keccak256("PROPOSER_ROLE");
     bytes32 internal constant EXECUTOR_ROLE = keccak256("EXECUTOR_ROLE");
+    uint256 internal constant AGGREGATE_INBOUND_ID = uint256(type(uint32).max) + 1;
 
     Call[] private _calls;
+    IRateLimiter.SetRateLimitConfigParam[] private _limits;
 
     // ---------------------------------------------------------------------------------------------
-    // HyperEVM: adapter and native token in one BeHYPETimelock batch, adapter config by its owner
+    // HyperEVM: one BeHYPETimelock batch with both upgrades, roles and the adapter config
     // ---------------------------------------------------------------------------------------------
 
     function buildHyperEVM(string memory cfg, address adapterImpl, address tokenImpl)
@@ -60,19 +68,25 @@ contract OFTControlsBatchBuilder is Script {
         require(tokenImpl.code.length != 0, "no code at the BeHYPE implementation");
         (plan.timelock, plan.proposer, plan.delay) = _checkTimelock(cfg, adapter, registry);
         plan.salt = keccak256(bytes(vm.parseJsonString(cfg, ".hyperEVM.salt")));
-        plan.owner = IOwnedApp(adapter).owner();
 
         delete _calls;
         _upgrade(adapter, adapterImpl, "BeHYPEOFTAdapter.upgradeToAndCall");
         _upgrade(token, tokenImpl, "BeHYPE.upgradeToAndCall");
         _setOFTAdapter(token, adapter);
-        _registryGrants(cfg, registry);
-        _registryRevokes(cfg, registry);
-        plan.timelockCalls = _drain();
+        string[3] memory grants = ["OFT_BLACKLISTER", "OFT_WHITELISTER", "OFT_MESSAGE_OPERATOR"];
+        for (uint256 i = 0; i < grants.length; ++i) {
+            _registryRole(cfg, registry, grants[i], ".hyperEVM.grants.", true);
+        }
+        _registryRole(cfg, registry, "PROTOCOL_PAUSER", ".hyperEVM.revokes.", false);
+        _registryRole(cfg, registry, "PROTOCOL_ADMIN", ".hyperEVM.revokes.", false);
 
-        _ownerConfig(cfg, ".hyperEVM", adapter);
-        _aggregateInbound(cfg, adapter);
-        plan.ownerCalls = _drain();
+        delete _limits;
+        _laneLimits(cfg, ".hyperEVM", adapter);
+        _aggregateLimit(cfg, adapter);
+        _pushLimits(adapter);
+        _creditRedirect(cfg, ".hyperEVM", adapter);
+        _allowlistMode(cfg, ".hyperEVM", adapter);
+        plan.calls = _drain();
     }
 
     function _checkTimelock(string memory cfg, address adapter, address registry)
@@ -105,24 +119,6 @@ contract OFTControlsBatchBuilder is Script {
         );
     }
 
-    function _registryGrants(string memory cfg, address registry) private {
-        string[5] memory names = [
-            "OFT_PAUSER_UNTIL",
-            "OFT_BLACKLISTER",
-            "OFT_WHITELISTER",
-            "OFT_MESSAGE_OPERATOR",
-            "OFT_EMERGENCY_GUARDIAN"
-        ];
-        for (uint256 i = 0; i < names.length; ++i) {
-            _registryRole(cfg, registry, names[i], ".hyperEVM.grants.", true);
-        }
-    }
-
-    function _registryRevokes(string memory cfg, address registry) private {
-        _registryRole(cfg, registry, "PROTOCOL_PAUSER", ".hyperEVM.revokes.", false);
-        _registryRole(cfg, registry, "PROTOCOL_ADMIN", ".hyperEVM.revokes.", false);
-    }
-
     function _registryRole(
         string memory cfg,
         address registry,
@@ -134,8 +130,7 @@ contract OFTControlsBatchBuilder is Script {
         address[] memory holders = _addresses(cfg, string.concat(prefix, name));
         if (holders.length == 0) console.log("SKIP RoleRegistry %s: no holders in config", name);
         for (uint256 i = 0; i < holders.length; ++i) {
-            bool held = ITimelockRoles(registry).hasRole(role, holders[i]);
-            if (held == grant) {
+            if (ITimelockRoles(registry).hasRole(role, holders[i]) == grant) {
                 console.log("KEEP RoleRegistry %s %s", name, holders[i]);
                 continue;
             }
@@ -145,27 +140,22 @@ contract OFTControlsBatchBuilder is Script {
         }
     }
 
-    function _aggregateInbound(string memory cfg, address adapter) private {
+    /// @dev The aggregate id limits inbound only. Its config is required: an inactive config closes
+    /// every inbound lane.
+    function _aggregateLimit(string memory cfg, address adapter) private {
         (bool hasLimit, uint256 limit) = _uint(cfg, ".hyperEVM.aggregateInbound.limit");
         (bool hasWindow, uint256 window) = _uint(cfg, ".hyperEVM.aggregateInbound.window");
-        if (!hasLimit || !hasWindow) {
-            console.log("SKIP setAggregateInboundCap: not set in config");
-            return;
-        }
-        (bool ok, bytes memory ret) =
-            adapter.staticcall(abi.encodeWithSignature("aggregateInboundCap()"));
-        if (ok && ret.length == 128) {
-            (,, uint256 liveLimit, uint256 liveWindow) =
-                abi.decode(ret, (uint256, uint256, uint256, uint256));
-            if (liveLimit == limit && liveWindow == window) return;
-        }
-        bytes memory data =
-            abi.encodeWithSignature("setAggregateInboundCap(uint256,uint256)", limit, window);
-        _push(adapter, data, "setAggregateInboundCap");
+        require(
+            hasLimit && hasWindow, "set hyperEVM.aggregateInbound: unset it closes all receives"
+        );
+        IRateLimiter.RateLimitConfig memory config = IRateLimiter.RateLimitConfig(
+            true, false, true, false, false, 0, _u96(limit), 0, _u32(window)
+        );
+        _queueLimit(adapter, AGGREGATE_INBOUND_ID, config, "aggregate inbound");
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Optimism: one owner Safe bundle with the upgrade, role grants and config
+    // Optimism: one owner Safe bundle with the upgrade, roles and config
     // ---------------------------------------------------------------------------------------------
 
     function buildOptimism(string memory cfg, address oftImpl)
@@ -178,22 +168,21 @@ contract OFTControlsBatchBuilder is Script {
 
         delete _calls;
         _upgrade(oft, oftImpl, "BeHYPEOFT.upgradeToAndCall");
-        _localRoles(cfg, oft);
-        _ownerConfig(cfg, ".optimism", oft);
+        string[3] memory grants = ["BLACKLISTER", "WHITELISTER", "MESSAGE_OPERATOR"];
+        for (uint256 i = 0; i < grants.length; ++i) {
+            _localRole(cfg, oft, grants[i], i + 3, ".optimism.grants.", true);
+        }
+        _localRole(cfg, oft, "PROTOCOL_PAUSER", 1, ".optimism.revokes.", false);
+
+        delete _limits;
+        _laneLimits(cfg, ".optimism", oft);
+        _pushLimits(oft);
+        _creditRedirect(cfg, ".optimism", oft);
+        _allowlistMode(cfg, ".optimism", oft);
         ownerCalls = _drain();
     }
 
-    /// @dev Solady role ids on BeHYPEOFT: PROTOCOL_PAUSER 1 to EMERGENCY_GUARDIAN 7.
-    function _localRoles(string memory cfg, address oft) private {
-        string[5] memory names = [
-            "PAUSER_UNTIL", "BLACKLISTER", "WHITELISTER", "MESSAGE_OPERATOR", "EMERGENCY_GUARDIAN"
-        ];
-        for (uint256 i = 0; i < names.length; ++i) {
-            _localRole(cfg, oft, names[i], i + 3, ".optimism.grants.", true);
-        }
-        _localRole(cfg, oft, "PROTOCOL_PAUSER", 1, ".optimism.revokes.", false);
-    }
-
+    /// @dev Solady role ids on BeHYPEOFT: PROTOCOL_PAUSER 1 to MESSAGE_OPERATOR 5.
     function _localRole(
         string memory cfg,
         address oft,
@@ -219,79 +208,110 @@ contract OFTControlsBatchBuilder is Script {
     }
 
     // ---------------------------------------------------------------------------------------------
-    // Owner config shared by both chains
+    // Module config shared by both chains
     // ---------------------------------------------------------------------------------------------
 
-    function _ownerConfig(string memory cfg, string memory chain, address app) private {
-        _pauseDuration(cfg, chain, app);
+    /// @dev Every lane in the file needs limits in both directions or `closed: true`, so the
+    /// upgrade never leaves a lane without a decision.
+    function _laneLimits(string memory cfg, string memory chain, address app) private {
         for (uint256 i = 0; vm.keyExistsJson(cfg, _lane(chain, i, "")); ++i) {
-            uint32 eid = uint32(vm.parseJsonUint(cfg, _lane(chain, i, ".eid")));
-            _rateLimit(cfg, _lane(chain, i, ".outbound"), app, eid, false);
-            _rateLimit(cfg, _lane(chain, i, ".inbound"), app, eid, true);
+            uint256 eid = vm.parseJsonUint(cfg, _lane(chain, i, ".eid"));
+            string memory name = vm.parseJsonString(cfg, _lane(chain, i, ".name"));
+            if (vm.parseJsonBool(cfg, _lane(chain, i, ".closed"))) {
+                IRateLimiter.RateLimitConfig memory closed;
+                _queueLimit(app, eid, closed, string.concat(name, " (closed)"));
+                continue;
+            }
+            (bool hasOut, uint256 outLimit) = _uint(cfg, _lane(chain, i, ".outbound.limit"));
+            (bool hasOutWindow, uint256 outWindow) =
+                _uint(cfg, _lane(chain, i, ".outbound.window"));
+            (bool hasIn, uint256 inLimit) = _uint(cfg, _lane(chain, i, ".inbound.limit"));
+            (bool hasInWindow, uint256 inWindow) = _uint(cfg, _lane(chain, i, ".inbound.window"));
+            require(
+                hasOut && hasOutWindow && hasIn && hasInWindow,
+                string.concat("set limits for lane ", name, " or mark it closed")
+            );
+            IRateLimiter.RateLimitConfig memory config = IRateLimiter.RateLimitConfig(
+                true,
+                true,
+                true,
+                false,
+                false,
+                _u96(outLimit),
+                _u96(inLimit),
+                _u32(outWindow),
+                _u32(inWindow)
+            );
+            _queueLimit(app, eid, config, name);
         }
-        _escrow(cfg, chain, app);
-        _allowlistMode(cfg, chain, app);
     }
 
-    function _pauseDuration(string memory cfg, string memory chain, address app) private {
-        (bool set, uint256 duration) = _uint(cfg, string.concat(chain, ".pauseUntilDuration"));
-        if (!set) {
-            console.log("SKIP setPauseUntilDuration: not set in config");
+    function _queueLimit(
+        address app,
+        uint256 id,
+        IRateLimiter.RateLimitConfig memory config,
+        string memory name
+    ) private {
+        (bool ok, bytes memory ret) =
+            app.staticcall(abi.encodeWithSignature("rateLimits(uint256)", id));
+        // Before the upgrade the getter is missing and the namespace is empty (check-storage.sh).
+        bool same = ok && ret.length == 256
+            ? _sameLimit(abi.decode(ret, (IRateLimiter.RateLimit)), config)
+            : !config.active;
+        if (same) {
+            console.log("KEEP rate limit %s", name);
             return;
         }
-        (bool ok, uint256 live) = _readUint(app, abi.encodeWithSignature("pauseUntilDuration()"));
-        if (ok && live == duration) return;
-        _push(
-            app,
-            abi.encodeWithSignature("setPauseUntilDuration(uint256)", duration),
-            "setPauseUntilDuration"
+        console.log("SET  rate limit %s", name);
+        _limits.push(IRateLimiter.SetRateLimitConfigParam(id, config));
+    }
+
+    function _sameLimit(
+        IRateLimiter.RateLimit memory live,
+        IRateLimiter.RateLimitConfig memory want
+    ) private pure returns (bool) {
+        uint24 bitmap = RateLimiterUtils.encodeConfigBitmap(
+            want.active,
+            want.outboundEnabled,
+            want.inboundEnabled,
+            want.netAccountingEnabled,
+            want.addressExemptionEnabled
         );
+        return live.configBitmap == bitmap && live.outboundLimit == want.outboundLimit
+            && live.inboundLimit == want.inboundLimit && live.outboundWindow == want.outboundWindow
+            && live.inboundWindow == want.inboundWindow;
     }
 
-    function _rateLimit(string memory cfg, string memory key, address app, uint32 eid, bool inbound)
-        private
-    {
-        (bool hasLimit, uint256 limit) = _uint(cfg, string.concat(key, ".limit"));
-        (bool hasWindow, uint256 window) = _uint(cfg, string.concat(key, ".window"));
-        (bool hasFloor, uint256 floor) = _uint(cfg, string.concat(key, ".floor"));
-        string memory lane = string.concat(vm.toString(eid), inbound ? " in" : " out");
-        if (!hasLimit || !hasWindow) console.log("SKIP setRateLimit %s: not set in config", lane);
-        if (hasLimit && hasWindow) {
-            require(!hasFloor || floor <= limit, "config floor is above the lane limit");
-            (bool ok, bytes memory ret) =
-                app.staticcall(abi.encodeWithSignature("rateLimits(uint32,bool)", eid, inbound));
-            bool same;
-            if (ok && ret.length == 128) {
-                (,, uint256 liveLimit, uint256 liveWindow) =
-                    abi.decode(ret, (uint256, uint256, uint256, uint256));
-                same = liveLimit == limit && liveWindow == window;
-            }
-            if (!same) {
-                bytes memory data = abi.encodeWithSignature(
-                    "setRateLimit(uint32,bool,uint256,uint256)", eid, inbound, limit, window
-                );
-                _push(app, data, string.concat("setRateLimit ", lane));
-            }
+    function _pushLimits(address app) private {
+        uint256 n = _limits.length;
+        if (n == 0) return;
+        IRateLimiter.SetRateLimitConfigParam[] memory params =
+            new IRateLimiter.SetRateLimitConfigParam[](n);
+        for (uint256 i = 0; i < n; ++i) {
+            params[i] = _limits[i];
         }
-        if (!hasFloor) return;
-        (bool okFloor, uint256 liveFloor) =
-            _readUint(app, abi.encodeWithSignature("rateLimitFloor(uint32,bool)", eid, inbound));
-        if (okFloor && liveFloor == floor) return;
-        bytes memory floorData =
-            abi.encodeWithSignature("setRateLimitFloor(uint32,bool,uint256)", eid, inbound, floor);
-        _push(app, floorData, string.concat("setRateLimitFloor ", lane));
+        bytes memory data = abi.encodeCall(IRateLimiter.setRateLimitConfigs, (params));
+        _push(app, data, string.concat("setRateLimitConfigs (", vm.toString(n), " ids)"));
+        delete _limits;
     }
 
-    function _escrow(string memory cfg, string memory chain, address app) private {
+    /// @dev The credit redirect reads this contract's own allowlist.
+    function _creditRedirect(string memory cfg, string memory chain, address app) private {
         string memory value = vm.parseJsonString(cfg, string.concat(chain, ".escrow"));
         if (bytes(value).length == 0) {
-            console.log("SKIP setEscrow: not set in config");
+            console.log("SKIP setCreditRedirectConfig: no escrow in config");
             return;
         }
         address escrow = vm.parseAddress(value);
-        (bool ok, uint256 live) = _readUint(app, abi.encodeWithSignature("escrow()"));
-        if (ok && address(uint160(live)) == escrow) return;
-        _push(app, abi.encodeWithSignature("setEscrow(address)", escrow), "setEscrow");
+        (bool ok, bytes memory ret) =
+            app.staticcall(abi.encodeWithSignature("creditRedirectConfig()"));
+        if (ok && ret.length == 64) {
+            (address liveAllowlist, address liveEscrow) = abi.decode(ret, (address, address));
+            if (liveAllowlist == app && liveEscrow == escrow) return;
+        }
+        bytes memory data =
+            abi.encodeWithSignature("setCreditRedirectConfig((address,address))", app, escrow);
+        _push(app, data, "setCreditRedirectConfig");
     }
 
     function _allowlistMode(string memory cfg, string memory chain, address app) private {
@@ -300,6 +320,8 @@ contract OFTControlsBatchBuilder is Script {
             console.log("SKIP setAllowlistMode: not set in config");
             return;
         }
+        string memory escrow = vm.parseJsonString(cfg, string.concat(chain, ".escrow"));
+        require(bytes(escrow).length != 0, "a non-Open allowlist mode needs an escrow");
         uint256 mode = _modeId(value);
         (bool ok, uint256 live) = _readUint(app, abi.encodeWithSignature("allowlistMode()"));
         if (ok && live == mode) return;
@@ -323,15 +345,8 @@ contract OFTControlsBatchBuilder is Script {
     /// in.
     function _checkImpl(address proxy, address impl, bool adapter) private view {
         require(impl.code.length != 0, "no code at the implementation: run DeployImpl first");
-        require(
-            IOwnedApp(impl).endpoint() == IOwnedApp(proxy).endpoint(),
-            "implementation endpoint differs"
-        );
-        if (adapter) {
-            require(
-                IOwnedApp(impl).token() == IOwnedApp(proxy).token(), "implementation token differs"
-            );
-        }
+        require(IOwnedApp(impl).endpoint() == IOwnedApp(proxy).endpoint(), "endpoint differs");
+        if (adapter) require(IOwnedApp(impl).token() == IOwnedApp(proxy).token(), "token differs");
     }
 
     function _upgrade(address proxy, address impl, string memory note) private {
@@ -361,6 +376,16 @@ contract OFTControlsBatchBuilder is Script {
         string memory value = vm.parseJsonString(cfg, key);
         if (bytes(value).length == 0) return (false, 0);
         return (true, vm.parseUint(value));
+    }
+
+    function _u96(uint256 value) private pure returns (uint96) {
+        require(value <= type(uint96).max, "limit does not fit uint96");
+        return uint96(value);
+    }
+
+    function _u32(uint256 value) private pure returns (uint32) {
+        require(value != 0 && value <= type(uint32).max, "window must be 1 to 2^32-1 seconds");
+        return uint32(value);
     }
 
     function _addresses(string memory cfg, string memory key)

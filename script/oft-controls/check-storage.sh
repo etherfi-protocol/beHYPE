@@ -15,17 +15,13 @@ set -euo pipefail
 BASE_REF="${BASE_REF:-origin/master}"
 CONFIG="config/oft-controls.json"
 CONTRACTS=("BeHYPEOFTAdapter" "BeHYPEOFT" "BeHYPE")
-# keccak256("pausableUntil.storage") and the ERC-7201 roots in src/ (see the *_STORAGE_LOCATION
-# constants), plus the LayerZero allowlist root.
+# ERC-7201 roots the new code writes: LanePause, the LayerZero 4.0.27 allowlist, credit redirect and
+# rate limiter, and BeHYPE's oftAdapter slot.
 ROOTS=(
-	0x2c7e4bc092c2002f0baaf2f47367bc442b098266b43d189dafe4cb25f1e1fea2
-	0x050146f76a65e640358d681290bebb001f0fa140a4f9bd93460672f0f8858200
-	0xf5e07c24aa97361d9e28da9bb4acbbff4c757b8632cfb9a116efef5271709000
-	0xf2658147a7b10195249e4f8aa0b3228ff5a4c05adc743b486607e14ef4c5fb00
-	0xd13fb1ef899734a85bbb1fc45159a4fa16c551d1702c0c71813db1a84fc4aa00
-	0x998b43e99a525c514ebdc35ff35dc08bd78e7e67a859cd76f3f05c2c57f7af00
-	0x9c98354543886381203f3372e93c4995681b4ccfdf52d40a0ccf32516f656400
+	0x577f33f768867bf7be7ab5578f7e38d2935e0b65c888fda3acd8a5012107ba00
 	0xa9f917c522fb3fd8673bbc655e92a5c1f1ee3df7bf7ad06a1821b937d0205e00
+	0xb868bd7fc06fef88c81262b11fe9b85cff6f00e2736baf361fa258c33ba8cd00
+	0xfc4b3847e0649a09792d4c694ef28e20c43dde62a8b3de98eff85ccb4e1f3000
 	0x6ae7a6bf42db151dbde7fd9ad20d515c04b1f81a9246a354ec610697aeff4b00
 )
 ZERO=0x0000000000000000000000000000000000000000000000000000000000000000
@@ -86,7 +82,7 @@ expect_slot() {
 	fi
 }
 
-# Every root ends in a byte of 0xa2 or lower, so adding 0 to 3 only changes the last byte.
+# Every root ends in a 0x00 byte, so adding 0 to 3 only changes the last byte.
 expect_roots_empty() {
 	local rpc="$1" proxy="$2" name="$3" root offset index before="$failures"
 	for root in "${ROOTS[@]}"; do

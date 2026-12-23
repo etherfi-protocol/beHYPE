@@ -8,48 +8,73 @@
     "timelock": "0xA24aF73EaDD17997EeEdbEd36672e996544D2DE4",
     "proposer": "0x2fC76670da4A6788f51DA6642D57549032f61e7C",
     "salt": "beHYPE OFT controls fork test",
-    "pauseUntilDuration": "86400",
     "escrow": "0x000000000000000000000000000000000000E5C0",
     "allowlistMode": "Blacklist",
-    "aggregateInbound": { "limit": "5050000000000000000000", "window": "86400" },
+    "aggregateInbound": {
+      "limit": "5050000000000000000000",
+      "window": "86400"
+    },
     "grants": {
-      "OFT_PAUSER_UNTIL": ["0x000000000000000000000000000000000000F001"],
-      "OFT_BLACKLISTER": ["0x000000000000000000000000000000000000F002"],
-      "OFT_WHITELISTER": ["0x000000000000000000000000000000000000F002"],
-      "OFT_MESSAGE_OPERATOR": ["0x000000000000000000000000000000000000F003"],
-      "OFT_EMERGENCY_GUARDIAN": ["0x000000000000000000000000000000000000F004"]
+      "OFT_BLACKLISTER": [
+        "0x000000000000000000000000000000000000F002"
+      ],
+      "OFT_WHITELISTER": [
+        "0x000000000000000000000000000000000000F002"
+      ],
+      "OFT_MESSAGE_OPERATOR": [
+        "0x000000000000000000000000000000000000F003"
+      ]
     },
     "revokes": {
-      "PROTOCOL_PAUSER": ["0xb700d555DDcB806634617f861f01fE8F47aA33Ef"],
+      "PROTOCOL_PAUSER": [
+        "0xb700d555DDcB806634617f861f01fE8F47aA33Ef"
+      ],
       "PROTOCOL_ADMIN": []
     },
     "lanes": [
       {
         "name": "optimism",
         "eid": 30111,
-        "outbound": { "limit": "5000000000000000000000", "window": "86400", "floor": "500000000000000000000" },
-        "inbound": { "limit": "5000000000000000000000", "window": "86400", "floor": "500000000000000000000" }
+        "closed": false,
+        "outbound": {
+          "limit": "5000000000000000000000",
+          "window": "86400"
+        },
+        "inbound": {
+          "limit": "5000000000000000000000",
+          "window": "86400"
+        }
       },
       {
         "name": "scroll",
         "eid": 30214,
-        "outbound": { "limit": "", "window": "", "floor": "" },
-        "inbound": { "limit": "100000000000000000000", "window": "86400", "floor": "" }
+        "closed": false,
+        "outbound": {
+          "limit": "100000000000000000000",
+          "window": "86400"
+        },
+        "inbound": {
+          "limit": "100000000000000000000",
+          "window": "86400"
+        }
       }
     ]
   },
   "optimism": {
     "chainId": "10",
     "oft": "0xA519AfBc91986c0e7501d7e34968FEE51CD901aC",
-    "pauseUntilDuration": "86400",
     "escrow": "0x000000000000000000000000000000000000E5C0",
     "allowlistMode": "Blacklist",
     "grants": {
-      "PAUSER_UNTIL": ["0x000000000000000000000000000000000000F001"],
-      "BLACKLISTER": ["0x000000000000000000000000000000000000F002"],
-      "WHITELISTER": ["0x000000000000000000000000000000000000F002"],
-      "MESSAGE_OPERATOR": ["0x000000000000000000000000000000000000F003"],
-      "EMERGENCY_GUARDIAN": ["0x000000000000000000000000000000000000F004"]
+      "BLACKLISTER": [
+        "0x000000000000000000000000000000000000F002"
+      ],
+      "WHITELISTER": [
+        "0x000000000000000000000000000000000000F002"
+      ],
+      "MESSAGE_OPERATOR": [
+        "0x000000000000000000000000000000000000F003"
+      ]
     },
     "revokes": {
       "PROTOCOL_PAUSER": []
@@ -58,8 +83,15 @@
       {
         "name": "hyperEVM",
         "eid": 30367,
-        "outbound": { "limit": "5000000000000000000000", "window": "86400", "floor": "500000000000000000000" },
-        "inbound": { "limit": "5000000000000000000000", "window": "86400", "floor": "500000000000000000000" }
+        "closed": false,
+        "outbound": {
+          "limit": "5000000000000000000000",
+          "window": "86400"
+        },
+        "inbound": {
+          "limit": "5000000000000000000000",
+          "window": "86400"
+        }
       }
     ]
   }

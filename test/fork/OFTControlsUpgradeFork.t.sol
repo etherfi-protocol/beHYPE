@@ -15,25 +15,15 @@ import {BeHYPE} from "src/BeHYPE.sol";
 import {BeHYPEOFT} from "src/BeHYPEOFT.sol";
 import {BeHYPEOFTAdapter} from "src/BeHYPEOFTAdapter.sol";
 import {OFTControls} from "src/OFTControls.sol";
-import {PausableUntil} from "src/lib/PausableUntil.sol";
-import {PairwiseRateLimiter} from "src/lib/PairwiseRateLimiter.sol";
+import {LanePause} from "src/LanePause.sol";
+import {
+    IRateLimiter
+} from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/IRateLimiter.sol";
 import {UpgradeBatch} from "script/oft-controls/UpgradeBatch.s.sol";
 import {OFTControlsBatchBuilder} from "script/oft-controls/OFTControlsBatchBuilder.sol";
 
 interface IEndpointExtras {
     function delegates(address oapp) external view returns (address);
-    function blockedLibrary() external view returns (address);
-}
-
-interface ITimelockForkView {
-    function isOperationReady(bytes32 id) external view returns (bool);
-    function hashOperationBatch(
-        address[] calldata targets,
-        uint256[] calldata values,
-        bytes[] calldata payloads,
-        bytes32 predecessor,
-        bytes32 salt
-    ) external pure returns (bytes32);
 }
 
 /**
@@ -62,10 +52,8 @@ contract OFTControlsUpgradeForkTest is Test {
     address internal constant OP_OWNER_SAFE = 0x764682c769CcB119349d92f1B63ee1c03d6AECFf;
     address internal constant PAUSER_EOA = 0x9AF1298993DC1f397973C62A5D47a284CF76844D;
     address internal constant REVOKED_PAUSER_EOA = 0xb700d555DDcB806634617f861f01fE8F47aA33Ef;
-    address internal constant TIMED_PAUSER = address(0xF001);
     address internal constant LISTER = address(0xF002);
     address internal constant OPERATOR = address(0xF003);
-    address internal constant EMERGENCY = address(0xF004);
     address internal constant ESCROW = address(0xE5C0);
     uint32 internal constant HYPE_EID = 30367;
     uint32 internal constant OP_EID = 30111;
@@ -103,19 +91,12 @@ contract OFTControlsUpgradeForkTest is Test {
 
         OFTControlsBatchBuilder.HyperEVMPlan memory plan =
             batch.buildHyperEVM(cfg, adapterImpl, tokenImpl);
-        assertEq(plan.timelockCalls.length, 9, "2 upgrades, setOFTAdapter, 5 grants, 1 revoke");
-        assertEq(
-            plan.ownerCalls.length,
-            9,
-            "duration, 3 lane limits, 2 floors, aggregate cap, escrow, mode"
-        );
-        assertEq(plan.owner, HYPE_OWNER_SAFE);
+        assertEq(plan.calls.length, 10, "2 upgrades, setOFTAdapter, 3 grants, 1 revoke, 3 config");
         assertEq(plan.delay, 1800);
         _scheduleWaitExecute(plan);
-        batch.runAs(plan.owner, plan.ownerCalls);
         OFTControlsBatchBuilder.HyperEVMPlan memory again =
             batch.buildHyperEVM(cfg, adapterImpl, tokenImpl);
-        assertEq(again.timelockCalls.length + again.ownerCalls.length, 0, "second build is empty");
+        assertEq(again.calls.length, 0, "second build is empty");
 
         assertEq(vm.load(ADAPTER, IMPL_SLOT), bytes32(uint256(uint160(adapterImpl))));
         assertEq(vm.load(TOKEN, IMPL_SLOT), bytes32(uint256(uint160(tokenImpl))));
@@ -130,34 +111,20 @@ contract OFTControlsUpgradeForkTest is Test {
     }
 
     function _hyperEVMControls() internal {
-        BeHYPEOFTAdapter adapter = BeHYPEOFTAdapter(ADAPTER);
         uint256 s = vm.snapshotState();
         _sendAndDeliver(ADAPTER, OP_EID);
         _revert(s);
         _escrowAndBlacklist(ADAPTER, OP_EID);
         _revert(s);
-        _laneLimitsAndFloor(ADAPTER, OP_EID);
+        _laneLimits(ADAPTER, OP_EID);
         _revert(s);
-        _aggregateInboundCap();
+        _aggregateInbound();
         _revert(s);
-        _timedPauseAndMintGate();
-        _revert(s);
-        _lanePauseAndRevoke(ADAPTER, OP_EID, GUARDIAN_SAFE);
+        _lanePause(ADAPTER, OP_EID, GUARDIAN_SAFE);
         _revert(s);
         _messageOperations(ADAPTER, OP_EID);
         _revert(s);
-        _pathwayBlock(ADAPTER, OP_EID);
-        _revert(s);
-
-        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        vm.prank(REVOKED_PAUSER_EOA);
-        adapter.pauseBridge();
-        vm.prank(PAUSER_EOA);
-        adapter.pauseBridge();
-        address stakingCore = BeHYPE(TOKEN).stakingCore();
-        vm.expectRevert(BeHYPE.BridgePaused.selector);
-        vm.prank(stakingCore);
-        BeHYPE(TOKEN).mint(recipient, 1 ether);
+        _globalPauseAndMintGate();
     }
 
     function _scheduleWaitExecute(OFTControlsBatchBuilder.HyperEVMPlan memory plan) internal {
@@ -174,33 +141,36 @@ contract OFTControlsUpgradeForkTest is Test {
         assertTrue(ok, "guardian Safe executes after 1,800 s");
     }
 
-    function _aggregateInboundCap() internal {
+    /// @dev Lane limits are 5,000 (OP) and 100 (Scroll); the aggregate inbound limit is 5,050.
+    function _aggregateInbound() internal {
         _deliverOk(ADAPTER, OP_EID, recipient, 5_000 ether);
         bytes memory reason = _deliverReason(ADAPTER, SCROLL_EID, recipient, 100 ether);
-        assertEq(bytes4(reason), BeHYPEOFTAdapter.AggregateInboundCapExceeded.selector);
+        assertEq(
+            reason,
+            abi.encodeWithSelector(IRateLimiter.RateLimitExceeded.selector, 50 ether, 100 ether)
+        );
         _deliverOk(ADAPTER, SCROLL_EID, recipient, 50 ether);
         assertEq(IERC20Metadata(TOKEN).balanceOf(recipient), 5_050 ether);
     }
 
-    function _timedPauseAndMintGate() internal {
+    function _globalPauseAndMintGate() internal {
         BeHYPEOFTAdapter adapter = BeHYPEOFTAdapter(ADAPTER);
+        vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
+        vm.prank(REVOKED_PAUSER_EOA);
+        adapter.pauseBridge();
+        vm.prank(PAUSER_EOA);
+        adapter.pauseBridge();
+        _expectSendRevert(ADAPTER, OP_EID, bytes4(keccak256("EnforcedPause()")));
         address stakingCore = BeHYPE(TOKEN).stakingCore();
-        vm.prank(TIMED_PAUSER);
-        adapter.pauseBridgeUntil();
-        assertTrue(adapter.bridgePaused());
-        _expectSendRevert(ADAPTER, OP_EID, PausableUntil.ContractPausedUntil.selector);
-        bytes memory reason = _deliverReason(ADAPTER, OP_EID, recipient, 1 ether);
-        assertEq(bytes4(reason), PausableUntil.ContractPausedUntil.selector);
         vm.expectRevert(BeHYPE.BridgePaused.selector);
         vm.prank(stakingCore);
         BeHYPE(TOKEN).mint(recipient, 1 ether);
 
-        vm.warp(adapter.pausedUntil() + 1);
-        assertFalse(adapter.bridgePaused());
+        vm.prank(GUARDIAN_SAFE);
+        adapter.unpauseBridge();
         vm.prank(stakingCore);
         BeHYPE(TOKEN).mint(recipient, 1 ether);
-        _deliverOk(ADAPTER, OP_EID, recipient, 1 ether);
-        assertEq(IERC20Metadata(TOKEN).balanceOf(recipient), 2 ether);
+        assertEq(IERC20Metadata(TOKEN).balanceOf(recipient), 1 ether);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -223,9 +193,7 @@ contract OFTControlsUpgradeForkTest is Test {
         (OFTControlsBatchBuilder.Call[] memory calls, address owner) =
             batch.buildOptimism(cfg, impl);
         assertEq(owner, OP_OWNER_SAFE);
-        assertEq(
-            calls.length, 13, "upgrade, 5 grants, duration, 2 lane limits, 2 floors, escrow, mode"
-        );
+        assertEq(calls.length, 7, "upgrade, 3 grants, lane limits, credit redirect, mode");
         batch.runAs(OP_OWNER_SAFE, calls);
         (OFTControlsBatchBuilder.Call[] memory again,) = batch.buildOptimism(cfg, impl);
         assertEq(again.length, 0, "second build is empty");
@@ -241,29 +209,11 @@ contract OFTControlsUpgradeForkTest is Test {
         _revert(s);
         _escrowAndBlacklist(OP_OFT, HYPE_EID);
         _revert(s);
-        _recoverFunds();
+        _laneLimits(OP_OFT, HYPE_EID);
         _revert(s);
-        _laneLimitsAndFloor(OP_OFT, HYPE_EID);
-        _revert(s);
-        _lanePauseAndRevoke(OP_OFT, HYPE_EID, OP_OWNER_SAFE);
+        _lanePause(OP_OFT, HYPE_EID, _opUnpauser());
         _revert(s);
         _messageOperations(OP_OFT, HYPE_EID);
-        _revert(s);
-        _pathwayBlock(OP_OFT, HYPE_EID);
-    }
-
-    function _recoverFunds() internal {
-        BeHYPEOFT oft = BeHYPEOFT(OP_OFT);
-        deal(OP_OFT, holder, 10 ether, true);
-        vm.prank(LISTER);
-        oft.setBlacklisted(_params(holder));
-        vm.expectRevert();
-        vm.prank(holder);
-        oft.transfer(recipient, 1 ether);
-        vm.prank(OP_OWNER_SAFE);
-        oft.recoverFunds(holder, ESCROW, 10 ether);
-        assertEq(oft.balanceOf(holder), 0);
-        assertEq(oft.balanceOf(ESCROW), 10 ether);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -293,7 +243,8 @@ contract OFTControlsUpgradeForkTest is Test {
     function _escrowAndBlacklist(address app, uint32 eid) internal {
         OFTControls control = OFTControls(app);
         assertEq(uint8(control.allowlistMode()), uint8(IAllowlist.AllowlistMode.Blacklist));
-        assertEq(control.escrow(), ESCROW);
+        assertEq(control.creditRedirectConfig().escrow, ESCROW);
+        assertEq(control.creditRedirectConfig().allowlist, app);
         IERC20Metadata token = IERC20Metadata(OFTControlsApp(app).token());
         _fund(app, holder, 10 ether);
         vm.startPrank(LISTER);
@@ -308,44 +259,41 @@ contract OFTControlsUpgradeForkTest is Test {
         assertEq(token.balanceOf(ESCROW), escrowBefore + 3 ether);
     }
 
-    function _laneLimitsAndFloor(address app, uint32 eid) internal {
-        OFTControls control = OFTControls(app);
-        assertEq(control.rateLimits(eid, true).limit, 5_000 ether);
+    function _laneLimits(address app, uint32 eid) internal {
+        IRateLimiter.RateLimit memory limit = OFTControls(app).rateLimits(eid);
+        assertEq(limit.inboundLimit, 5_000 ether);
+        assertEq(limit.outboundLimit, 5_000 ether);
         bytes memory reason = _deliverReason(app, eid, recipient, 5_001 ether);
-        assertEq(bytes4(reason), PairwiseRateLimiter.InboundRateLimitExceeded.selector);
+        assertEq(
+            reason,
+            abi.encodeWithSelector(
+                IRateLimiter.RateLimitExceeded.selector, 5_000 ether, 5_001 ether
+            )
+        );
 
-        vm.startPrank(EMERGENCY);
-        vm.expectRevert(PairwiseRateLimiter.InvalidRateLimit.selector);
-        control.lowerRateLimit(eid, false, 499 ether);
-        control.lowerRateLimit(eid, false, 500 ether);
-        vm.stopPrank();
-        assertEq(control.rateLimits(eid, false).limit, 500 ether);
-
-        _fund(app, holder, 600 ether);
-        SendParam memory params = _sendParam(eid, 501 ether);
+        _fund(app, holder, 6_000 ether);
+        SendParam memory params = _sendParam(eid, 5_001 ether);
         MessagingFee memory fee = OFTControlsApp(app).quoteSend(params, false);
-        vm.expectRevert(PairwiseRateLimiter.OutboundRateLimitExceeded.selector);
+        vm.expectRevert(
+            abi.encodeWithSelector(
+                IRateLimiter.RateLimitExceeded.selector, 5_000 ether, 5_001 ether
+            )
+        );
         vm.prank(holder);
         OFTControlsApp(app).send{value: fee.nativeFee}(params, fee, holder);
     }
 
-    function _lanePauseAndRevoke(address app, uint32 eid, address unpauser) internal {
+    function _lanePause(address app, uint32 eid, address unpauser) internal {
         OFTControls control = OFTControls(app);
         _fund(app, holder, 10 ether);
         vm.prank(PAUSER_EOA);
         control.setLanePaused(eid, true);
-        _expectSendRevert(app, eid, OFTControls.LanePaused.selector);
+        _expectSendRevert(app, eid, LanePause.LanePaused.selector);
         bytes memory reason = _deliverReason(app, eid, recipient, 1 ether);
-        assertEq(bytes4(reason), OFTControls.LanePaused.selector);
+        assertEq(reason, abi.encodeWithSelector(LanePause.LanePaused.selector, eid));
         vm.prank(unpauser);
         control.setLanePaused(eid, false);
         _deliverOk(app, eid, recipient, 1 ether);
-
-        vm.prank(app == ADAPTER ? GUARDIAN_SAFE : _opUnpauser());
-        OFTControlsApp(app).revokePauser(PAUSER_EOA, false);
-        vm.expectRevert();
-        vm.prank(PAUSER_EOA);
-        OFTControlsApp(app).pauseBridge();
     }
 
     /// @dev Builds real packet state at the endpoint (verified as the receive library), then runs
@@ -386,31 +334,6 @@ contract OFTControlsUpgradeForkTest is Test {
         assertEq(
             IERC20Metadata(OFTControlsApp(app).token()).balanceOf(recipient), 0, "nothing credited"
         );
-    }
-
-    function _pathwayBlock(address app, uint32 eid) internal {
-        ILayerZeroEndpointV2 ep = ILayerZeroEndpointV2(OFTControlsApp(app).endpoint());
-        address blocked = IEndpointExtras(address(ep)).blockedLibrary();
-        (address uln,) = ep.getReceiveLibrary(app, eid);
-        vm.expectRevert();
-        vm.prank(OPERATOR);
-        OFTControls(app).blockPathway(eid, true);
-
-        vm.startPrank(EMERGENCY);
-        OFTControls(app).blockPathway(eid, true);
-        OFTControls(app).blockPathway(eid, false);
-        OFTControls(app).blockPathway(eid, true);
-        vm.stopPrank();
-        assertEq(ep.getSendLibrary(app, eid), blocked);
-        (address receiveLib, bool isDefault) = ep.getReceiveLibrary(app, eid);
-        assertEq(receiveLib, blocked);
-        assertFalse(isDefault);
-        assertFalse(ep.isValidReceiveLibrary(app, eid, uln), "old library stops at once");
-
-        _fund(app, holder, 10 ether);
-        SendParam memory params = _sendParam(eid, 1 ether);
-        vm.expectRevert();
-        OFTControlsApp(app).quoteSend(params, false);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -458,7 +381,7 @@ contract OFTControlsUpgradeForkTest is Test {
     }
 
     function _expectUnauthorized(OFTControls control, Origin memory origin) internal {
-        vm.startPrank(EMERGENCY);
+        vm.startPrank(LISTER);
         vm.expectRevert();
         control.skip(origin);
         vm.expectRevert();
@@ -529,14 +452,12 @@ contract OFTControlsUpgradeForkTest is Test {
     /// @dev The ERC-7201 roots the new code uses must be empty on the live proxies before the
     /// upgrade.
     function _assertNamespacesEmpty(address proxy) internal view {
-        bytes32[8] memory roots = [
-            bytes32(0x2c7e4bc092c2002f0baaf2f47367bc442b098266b43d189dafe4cb25f1e1fea2),
-            0x050146f76a65e640358d681290bebb001f0fa140a4f9bd93460672f0f8858200,
-            0xf5e07c24aa97361d9e28da9bb4acbbff4c757b8632cfb9a116efef5271709000,
-            0xf2658147a7b10195249e4f8aa0b3228ff5a4c05adc743b486607e14ef4c5fb00,
-            0xd13fb1ef899734a85bbb1fc45159a4fa16c551d1702c0c71813db1a84fc4aa00,
-            0x998b43e99a525c514ebdc35ff35dc08bd78e7e67a859cd76f3f05c2c57f7af00,
+        // LanePause, LayerZero allowlist, credit redirect and rate limiter, BeHYPE oftAdapter.
+        bytes32[5] memory roots = [
+            bytes32(0x577f33f768867bf7be7ab5578f7e38d2935e0b65c888fda3acd8a5012107ba00),
             0xa9f917c522fb3fd8673bbc655e92a5c1f1ee3df7bf7ad06a1821b937d0205e00,
+            0xb868bd7fc06fef88c81262b11fe9b85cff6f00e2736baf361fa258c33ba8cd00,
+            0xfc4b3847e0649a09792d4c694ef28e20c43dde62a8b3de98eff85ccb4e1f3000,
             0x6ae7a6bf42db151dbde7fd9ad20d515c04b1f81a9246a354ec610697aeff4b00
         ];
         for (uint256 i = 0; i < roots.length; ++i) {
@@ -596,6 +517,5 @@ interface OFTControlsApp {
         external
         payable
         returns (MessagingReceipt memory, OFTReceipt memory);
-    function revokePauser(address holder, bool timed) external;
     function pauseBridge() external;
 }

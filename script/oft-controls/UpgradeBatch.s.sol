@@ -28,19 +28,20 @@ interface ITimelockBatch {
  * runs them on the script's local fork as the real senders and checks that a second build is empty.
  *
  * HyperEVM (chain 999): one BeHYPETimelock batch upgrades the adapter and the native token, points
- * the token at the adapter and grants the RoleRegistry roles. The guardian Safe schedules it and
- * executes it after the delay. The adapter owner Safe then sends the adapter config.
+ * the token at the adapter, sets the RoleRegistry roles and configures the adapter's LayerZero
+ * modules, including every lane limit and the aggregate inbound limit. The guardian Safe schedules
+ * it and executes it after the delay.
  *
  *   ADAPTER_IMPL=0x... BEHYPE_IMPL=0x... forge script \
  *     script/oft-controls/UpgradeBatch.s.sol --rpc-url $HYPEREVM_RPC
  *
- * Optimism (chain 10): the OFT owner Safe sends the upgrade, the role grants and the config in one
- * bundle.
+ * Optimism (chain 10): the OFT owner Safe sends the upgrade, the role grants and the module config
+ * in one bundle.
  *
  *   OFT_IMPL=0x... forge script script/oft-controls/UpgradeBatch.s.sol --rpc-url $OPTIMISM_RPC
  *
- * Inputs come from config/oft-controls.json (OFT_CONTROLS_CONFIG overrides the path). Bundles go to
- * output/oft-controls/. Never run it with --broadcast: it only writes files and simulates.
+ * Inputs come from config/oft-controls.json (OFT_CONTROLS_CONFIG overrides the path). Bundles go
+ * to output/oft-controls/. Never run it with --broadcast: it only writes files and simulates.
  */
 contract UpgradeBatch is GnosisHelpers, OFTControlsBatchBuilder {
     string internal constant OUT = "output/oft-controls/";
@@ -59,8 +60,7 @@ contract UpgradeBatch is GnosisHelpers, OFTControlsBatchBuilder {
         address tokenImpl = vm.envAddress("BEHYPE_IMPL");
         HyperEVMPlan memory plan = buildHyperEVM(cfg, adapterImpl, tokenImpl);
         string memory chainId = vm.parseJsonString(cfg, ".hyperEVM.chainId");
-
-        if (plan.timelockCalls.length != 0) {
+        if (plan.calls.length != 0) {
             (bytes memory schedule, bytes memory execute) = timelockPayloads(plan);
             Call[] memory one = new Call[](1);
             one[0] = Call(plan.timelock, schedule, "BeHYPETimelock.scheduleBatch");
@@ -68,16 +68,11 @@ contract UpgradeBatch is GnosisHelpers, OFTControlsBatchBuilder {
             one[0] = Call(plan.timelock, execute, "BeHYPETimelock.executeBatch");
             _write("hyperevm-timelock-execute.json", chainId, plan.proposer, one);
         }
-        if (plan.ownerCalls.length != 0) {
-            _write("hyperevm-adapter-owner.json", chainId, plan.owner, plan.ownerCalls);
-        }
         console.log("timelock delay (s)", plan.delay);
 
         simulateHyperEVM(plan);
         HyperEVMPlan memory again = buildHyperEVM(cfg, adapterImpl, tokenImpl);
-        require(
-            again.timelockCalls.length == 0 && again.ownerCalls.length == 0, "simulation left calls"
-        );
+        require(again.calls.length == 0, "simulation left calls");
         console.log("simulation passed: a second build emits no calls");
     }
 
@@ -95,19 +90,16 @@ contract UpgradeBatch is GnosisHelpers, OFTControlsBatchBuilder {
         console.log("simulation passed: a second build emits no calls");
     }
 
-    /// @notice Schedules as the proposer, waits out the delay, executes, then sends the owner
-    /// calls.
+    /// @notice Schedules as the proposer, waits out the delay, then executes.
     function simulateHyperEVM(HyperEVMPlan memory plan) public {
-        if (plan.timelockCalls.length != 0) {
-            (bytes memory schedule, bytes memory execute) = timelockPayloads(plan);
-            Call[] memory one = new Call[](1);
-            one[0] = Call(plan.timelock, schedule, "scheduleBatch");
-            runAs(plan.proposer, one);
-            vm.warp(vm.getBlockTimestamp() + plan.delay);
-            one[0] = Call(plan.timelock, execute, "executeBatch");
-            runAs(plan.proposer, one);
-        }
-        runAs(plan.owner, plan.ownerCalls);
+        if (plan.calls.length == 0) return;
+        (bytes memory schedule, bytes memory execute) = timelockPayloads(plan);
+        Call[] memory one = new Call[](1);
+        one[0] = Call(plan.timelock, schedule, "scheduleBatch");
+        runAs(plan.proposer, one);
+        vm.warp(vm.getBlockTimestamp() + plan.delay);
+        one[0] = Call(plan.timelock, execute, "executeBatch");
+        runAs(plan.proposer, one);
     }
 
     function runAs(address sender, Call[] memory calls) public {
@@ -128,13 +120,13 @@ contract UpgradeBatch is GnosisHelpers, OFTControlsBatchBuilder {
         pure
         returns (bytes memory schedule, bytes memory execute)
     {
-        uint256 n = plan.timelockCalls.length;
+        uint256 n = plan.calls.length;
         address[] memory targets = new address[](n);
         uint256[] memory values = new uint256[](n);
         bytes[] memory payloads = new bytes[](n);
         for (uint256 i = 0; i < n; ++i) {
-            targets[i] = plan.timelockCalls[i].target;
-            payloads[i] = plan.timelockCalls[i].data;
+            targets[i] = plan.calls[i].target;
+            payloads[i] = plan.calls[i].data;
         }
         schedule = abi.encodeCall(
             ITimelockBatch.scheduleBatch,
