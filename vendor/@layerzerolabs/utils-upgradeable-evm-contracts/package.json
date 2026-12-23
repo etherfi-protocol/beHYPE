@@ -1,0 +1,33 @@
+{
+  "name": "@layerzerolabs/utils-upgradeable-evm-contracts",
+  "version": "4.0.27",
+  "private": false,
+  "description": "LayerZero Labs upgradeable utility EVM contracts",
+  "license": "MIT",
+  "devDependencies": {
+    "@layerzerolabs/solhint-configuration": "4.0.27",
+    "@layerzerolabs/test-devtools-evm-foundry": "8.0.1",
+    "@layerzerolabs/toolbox-foundry": "^0.1.13",
+    "@layerzerolabs/utils-evm-contracts": "4.0.27",
+    "@layerzerolabs/vm-tooling-evm": "4.0.27",
+    "@openzeppelin/contracts": "^5.0.2",
+    "@openzeppelin/contracts-upgradeable": "^5.0.2",
+    "solhint": "^6.0.1"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "externalRepoConfig": {
+    "targets": [
+      "audit-external",
+      "monorepo-external"
+    ]
+  },
+  "scripts": {
+    "clean": "rm -rf ./node_modules .turbo ./dist && pnpm generated:clean",
+    "generated:clean": "rm -rf ./artifacts* ./hh-cache* ./out ./cache",
+    "lint": "solhint --config solhint.config.js 'contracts/**/*.sol' 'test/**/*.sol' --fix --noPrompt",
+    "test": "pnpm lz-tool forge test"
+  }
+}

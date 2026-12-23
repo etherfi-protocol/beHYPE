@@ -9,6 +9,8 @@ optimizer_runs = 200
 fs_permissions = [{ access = "read-write", path = "./" }]
 
 remappings = [
+    '@layerzerolabs/utils-upgradeable-evm-contracts/=vendor/@layerzerolabs/utils-upgradeable-evm-contracts/',
+    '@layerzerolabs/utils-evm-contracts/=vendor/@layerzerolabs/utils-evm-contracts/',
     '@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/',
     '@openzeppelin-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/',
     '@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/',
@@ -20,6 +22,12 @@ remappings = [
     '@layerzerolabs/lz-evm-messagelib-v2/=lib/layerzero-v2/packages/layerzero-v2/evm/messagelib',
     'solidity-bytes-utils/=lib/solidity-bytes-utils/',
 ]
+
+[lint]
+# LanePause.sol is shared byte for byte across the OFT repos, so it carries no inline lint
+# directives. Its one finding is reentrancy-events after the callers' RoleRegistry view checks
+# (STATICCALL), which cannot reenter.
+ignore = ["src/LanePause.sol"]
 
 [rpc_endpoints]
 mainnet = "${MAINNET_RPC_URL}"
