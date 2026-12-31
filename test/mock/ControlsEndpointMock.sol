@@ -19,10 +19,6 @@ contract ControlsEndpointMock is LayerZeroEndpointMock {
 
     ChannelCall public lastCall;
 
-    function skip(address oapp, uint32 srcEid, bytes32 sender, uint64 nonce) external {
-        _record(this.skip.selector, oapp, srcEid, sender, nonce, bytes32(0));
-    }
-
     function clear(address oapp, OriginParam calldata origin, bytes32 guid, bytes calldata message)
         external
     {

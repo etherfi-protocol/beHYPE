@@ -134,20 +134,34 @@ contract BeHYPEOFTControlsTest is Test {
         _send(alice, 1 ether, HYPE_EID);
     }
 
-    function test_LanePause_RolesAndRepeat() public {
+    function test_LanePause_Roles() public {
         vm.expectRevert(BeHYPEOFT.NotAuthorized.selector);
         vm.prank(unpauser);
-        oft.setLanePaused(HYPE_EID, true);
-        vm.prank(pauser);
-        oft.setLanePaused(HYPE_EID, true);
-        vm.expectRevert(
-            abi.encodeWithSelector(LanePause.LanePauseUnchanged.selector, HYPE_EID, true)
-        );
-        vm.prank(pauser);
         oft.setLanePaused(HYPE_EID, true);
         vm.expectRevert(BeHYPEOFT.NotAuthorized.selector);
         vm.prank(pauser);
         oft.setLanePaused(HYPE_EID, false);
+    }
+
+    /// @dev A repeat is a no-op with no event, and the role check still runs first.
+    function test_LanePause_RepeatIsNoOp() public {
+        vm.prank(pauser);
+        oft.setLanePaused(HYPE_EID, true);
+        vm.recordLogs();
+        vm.prank(pauser);
+        oft.setLanePaused(HYPE_EID, true);
+        assertTrue(oft.isLanePaused(HYPE_EID));
+        vm.prank(unpauser);
+        oft.setLanePaused(OTHER_EID, false);
+        assertFalse(oft.isLanePaused(OTHER_EID));
+        assertEq(vm.getRecordedLogs().length, 0);
+
+        vm.startPrank(alice);
+        vm.expectRevert(BeHYPEOFT.NotAuthorized.selector);
+        oft.setLanePaused(HYPE_EID, true);
+        vm.expectRevert(BeHYPEOFT.NotAuthorized.selector);
+        oft.setLanePaused(OTHER_EID, false);
+        vm.stopPrank();
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -205,6 +219,14 @@ contract BeHYPEOFTControlsTest is Test {
         vm.expectRevert(ICreditRedirect.InvalidCreditRedirectConfig.selector);
         vm.prank(owner);
         oft.setCreditRedirectConfig(ICreditRedirect.CreditRedirectConfig(address(oft), address(0)));
+    }
+
+    function test_CreditRedirect_RejectsOwnAddress() public {
+        vm.expectRevert(OFTControls.InvalidEscrow.selector);
+        vm.prank(owner);
+        oft.setCreditRedirectConfig(
+            ICreditRedirect.CreditRedirectConfig(address(oft), address(oft))
+        );
     }
 
     function test_AllowlistMode_NeedsEscrow() public {
@@ -285,6 +307,34 @@ contract BeHYPEOFTControlsTest is Test {
         _receive(OTHER_EID, bob, 1 ether);
     }
 
+    /// @dev 12 hours into a 24 hour window half of the usage has decayed. Lowering the limit keeps
+    /// that decay instead of recomputing it at the new rate.
+    function test_RateLimit_ConfigChangeKeepsPastDecay() public {
+        IRateLimiter.SetRateLimitConfigParam[] memory p = _limits(HYPE_EID, 100 ether, 100 ether);
+        p[0].config.outboundWindow = 1 days;
+        p[0].config.inboundWindow = 1 days;
+        vm.warp(vm.getBlockTimestamp() + 1 days);
+        vm.prank(owner);
+        oft.setRateLimitConfigs(p);
+        _send(alice, 100 ether, HYPE_EID);
+        _receive(HYPE_EID, alice, 100 ether);
+        vm.warp(vm.getBlockTimestamp() + 12 hours);
+
+        p[0].config.outboundLimit = 10 ether;
+        p[0].config.inboundLimit = 10 ether;
+        vm.prank(owner);
+        oft.setRateLimitConfigs(p);
+        (uint256 outUsed,, uint256 inUsed,) = oft.getRateLimitUsages(HYPE_EID);
+        assertEq(outUsed, 50 ether);
+        assertEq(inUsed, 50 ether);
+    }
+
+    function test_RateLimit_GlobalStateRejected() public {
+        vm.expectRevert(OFTControls.GlobalStateNotSupported.selector);
+        vm.prank(owner);
+        oft.setRateLimitGlobalConfig(IRateLimiter.RateLimitGlobalConfig(true, false));
+    }
+
     function test_RateLimit_SettersOnlyOwner() public {
         vm.startPrank(lister);
         vm.expectRevert(BeHYPEOFT.OnlyOwner.selector);
@@ -317,8 +367,6 @@ contract BeHYPEOFTControlsTest is Test {
         Origin memory origin = Origin(HYPE_EID, peer, 7);
         bytes32 payloadHash = keccak256("payload");
         vm.startPrank(operator);
-        oft.skip(origin);
-        _assertLastCall(endpoint.skip.selector, bytes32(0));
         oft.nilify(origin, payloadHash);
         _assertLastCall(endpoint.nilify.selector, payloadHash);
         oft.burn(origin, payloadHash);
@@ -334,14 +382,19 @@ contract BeHYPEOFTControlsTest is Test {
         Origin memory origin = Origin(HYPE_EID, peer, 7);
         vm.startPrank(lister);
         vm.expectRevert(BeHYPEOFT.NotAuthorized.selector);
-        oft.skip(origin);
-        vm.expectRevert(BeHYPEOFT.NotAuthorized.selector);
         oft.clear(origin, bytes32(0), "");
         vm.expectRevert(BeHYPEOFT.NotAuthorized.selector);
         oft.nilify(origin, bytes32(0));
         vm.expectRevert(BeHYPEOFT.NotAuthorized.selector);
         oft.burn(origin, bytes32(0));
         vm.stopPrank();
+    }
+
+    function test_MessageOperations_HaveNoSkip() public {
+        vm.prank(operator);
+        (bool ok,) = address(oft)
+            .call(abi.encodeWithSignature("skip((uint32,bytes32,uint64))", HYPE_EID, peer, 7));
+        assertFalse(ok);
     }
 
     // ---------------------------------------------------------------------------------------------

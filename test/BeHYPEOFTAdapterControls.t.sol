@@ -128,7 +128,7 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         Origin memory origin = Origin(OP_EID, peer, 1);
         vm.startPrank(guardian);
         vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
-        adapter.skip(origin);
+        adapter.nilify(origin, bytes32(0));
         vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
         adapter.setBlacklisted(_params(user));
         vm.expectRevert(BeHYPEOFTAdapter.NotAuthorized.selector);
@@ -136,7 +136,7 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         vm.stopPrank();
 
         vm.prank(operator);
-        adapter.skip(origin);
+        adapter.nilify(origin, bytes32(0));
         vm.prank(lister);
         adapter.setBlacklisted(_params(user));
         assertTrue(adapter.isBlacklisted(user));
@@ -185,7 +185,7 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         adapter.setLanePaused(OP_EID, false);
         vm.stopPrank();
         vm.prank(operator);
-        adapter.skip(Origin(OP_EID, peer, 1));
+        adapter.nilify(Origin(OP_EID, peer, 1), bytes32(0));
         vm.prank(lister);
         adapter.setBlacklisted(_params(user));
         assertTrue(adapter.isBlacklisted(user));
@@ -281,6 +281,17 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         vm.stopPrank();
     }
 
+    function test_CreditRedirect_RejectsAdapterAndLockedToken() public {
+        address[2] memory invalid = [address(adapter), address(beHYPE)];
+        for (uint256 i = 0; i < invalid.length; ++i) {
+            vm.expectRevert(OFTControls.InvalidEscrow.selector);
+            vm.prank(admin);
+            adapter.setCreditRedirectConfig(
+                ICreditRedirect.CreditRedirectConfig(address(adapter), invalid[i])
+            );
+        }
+    }
+
     // ---------------------------------------------------------------------------------------------
     // F7 lane limits and F10 aggregate inbound
     // ---------------------------------------------------------------------------------------------
@@ -322,6 +333,13 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         adapter.setRateLimitConfigs(off);
         vm.expectRevert(_exceeded(0, 1 ether));
         _receive(OP_EID, user2, 1 ether);
+    }
+
+    /// @dev Global state would count each unlock on the lane and again on the aggregate id.
+    function test_RateLimit_GlobalStateRejected() public {
+        vm.expectRevert(OFTControls.GlobalStateNotSupported.selector);
+        vm.prank(admin);
+        adapter.setRateLimitGlobalConfig(IRateLimiter.RateLimitGlobalConfig(true, false));
     }
 
     // ---------------------------------------------------------------------------------------------

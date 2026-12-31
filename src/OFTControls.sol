@@ -24,8 +24,8 @@ import {LanePause} from "src/LanePause.sol";
  * @title OFT controls
  * @notice Wires the LayerZero 4.0.27 allowlist, credit redirect and rate limiter modules and the
  * shared LanePause into the beHYPE OFT and the HyperEVM adapter, behind each contract's existing
- * role system. The only custom logic here is four endpoint pass-throughs for skip, clear, nilify
- * and burn.
+ * role system. The only custom logic here is three endpoint pass-throughs for clear, nilify and
+ * burn.
  * @dev The rate limiter id is the peer EID.
  */
 abstract contract OFTControls is
@@ -44,6 +44,8 @@ abstract contract OFTControls is
     }
 
     error CreditRedirectNotSet();
+    error InvalidEscrow();
+    error GlobalStateNotSupported();
 
     /// @dev Reverts unless the caller may change control configuration.
     function _checkControlAdmin() internal view virtual;
@@ -54,10 +56,14 @@ abstract contract OFTControls is
     /// @dev The LayerZero endpoint this OApp is registered on.
     function _controlEndpoint() internal view virtual returns (address);
 
-    /// @notice Pauses one peer in both directions with PAUSER, unpauses it with UNPAUSER.
+    /// @dev The token this OApp bridges.
+    function _controlToken() internal view virtual returns (address);
+
+    /// @notice Pauses one peer in both directions with PAUSER, unpauses it with UNPAUSER. A lane
+    /// already in the requested state is left alone, so one call never reverts a prepared batch.
     function setLanePaused(uint32 eid, bool paused) external {
         _checkControlRole(paused ? ControlRole.PAUSER : ControlRole.UNPAUSER);
-        _setLanePaused(eid, paused);
+        if (isLanePaused(eid) != paused) _setLanePaused(eid, paused);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -82,20 +88,31 @@ abstract contract OFTControls is
         _setWhitelisted(params);
     }
 
-    /// @notice Sets the escrow. It cannot be cleared while the allowlist is enforced.
+    /// @notice Sets the escrow. It cannot be cleared while the allowlist is enforced, and it cannot
+    /// be this contract or the token it bridges.
     function setCreditRedirectConfig(CreditRedirectConfig calldata config) external {
         _checkControlAdmin();
         if (allowlistMode() != AllowlistMode.Open) _requireEscrow(config.escrow);
+        if (config.escrow == address(this) || config.escrow == _controlToken()) {
+            revert InvalidEscrow();
+        }
         _setCreditRedirectConfig(config);
     }
 
+    /// @notice Global state is rejected: it would merge every lane into one counter, and the
+    /// adapter would count each unlock twice.
     function setRateLimitGlobalConfig(RateLimitGlobalConfig memory config) external {
         _checkControlAdmin();
+        if (config.useGlobalState) revert GlobalStateNotSupported();
         _setRateLimitGlobalConfig(config);
     }
 
+    /// @notice Settles each id's usage at its old rate before the new limit and window apply.
     function setRateLimitConfigs(SetRateLimitConfigParam[] calldata params) external {
         _checkControlAdmin();
+        for (uint256 i = 0; i < params.length; ++i) {
+            _checkpointRateLimit(params[i].id);
+        }
         _setRateLimitConfigs(params);
     }
 
@@ -120,24 +137,18 @@ abstract contract OFTControls is
     // Endpoint message operations (custom pass-through)
     // ---------------------------------------------------------------------------------------------
 
-    function skip(Origin calldata origin) external {
-        _checkControlRole(ControlRole.MESSAGE_OPERATOR);
-        _endpoint().skip(address(this), origin.srcEid, origin.sender, origin.nonce);
-    }
-
     function clear(Origin calldata origin, bytes32 guid, bytes calldata message) external {
-        _checkControlRole(ControlRole.MESSAGE_OPERATOR);
-        _endpoint().clear(address(this), origin, guid, message);
+        _operatorEndpoint().clear(address(this), origin, guid, message);
     }
 
     function nilify(Origin calldata origin, bytes32 payloadHash) external {
-        _checkControlRole(ControlRole.MESSAGE_OPERATOR);
-        _endpoint().nilify(address(this), origin.srcEid, origin.sender, origin.nonce, payloadHash);
+        _operatorEndpoint()
+            .nilify(address(this), origin.srcEid, origin.sender, origin.nonce, payloadHash);
     }
 
     function burn(Origin calldata origin, bytes32 payloadHash) external {
-        _checkControlRole(ControlRole.MESSAGE_OPERATOR);
-        _endpoint().burn(address(this), origin.srcEid, origin.sender, origin.nonce, payloadHash);
+        _operatorEndpoint()
+            .burn(address(this), origin.srcEid, origin.sender, origin.nonce, payloadHash);
     }
 
     /// @dev Credit redirect reads this contract's own allowlist, never an external one.
@@ -149,7 +160,9 @@ abstract contract OFTControls is
         if (escrow == address(0)) revert CreditRedirectNotSet();
     }
 
-    function _endpoint() private view returns (ILayerZeroEndpointV2) {
+    /// @dev Checks MESSAGE_OPERATOR, then returns the endpoint to call.
+    function _operatorEndpoint() private view returns (ILayerZeroEndpointV2) {
+        _checkControlRole(ControlRole.MESSAGE_OPERATOR);
         return ILayerZeroEndpointV2(_controlEndpoint());
     }
 }

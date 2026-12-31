@@ -111,6 +111,10 @@ contract BeHYPEOFT is
         return address(endpoint);
     }
 
+    function _controlToken() internal view override returns (address) {
+        return address(this);
+    }
+
     function _authorizeUpgrade(
         address /* newImplementation */
     ) internal view override {

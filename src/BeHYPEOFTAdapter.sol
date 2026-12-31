@@ -157,6 +157,10 @@ contract BeHYPEOFTAdapter is
         return address(endpoint);
     }
 
+    function _controlToken() internal view override returns (address) {
+        return address(innerToken);
+    }
+
     function _authorizeUpgrade(
         address /* newImplementation */
     ) internal view override {
