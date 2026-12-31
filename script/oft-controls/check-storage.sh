@@ -3,7 +3,9 @@
 #
 # 1. forge inspect: the sequential layout of BeHYPEOFTAdapter, BeHYPEOFT and BeHYPE on this branch
 #    must match BASE_REF (default origin/master, the deployed source).
-# 2. cast storage: on the live proxies, the sequential slots hold what the layout says, and every
+# 2. git and source: forge inspect does not show ERC-7201 structs. Every one in BASE_REF's src and
+#    vendor must be unchanged on this branch, and the library versions in lib must be the same.
+# 3. cast storage: on the live proxies, the sequential slots hold what the layout says, and every
 #    ERC-7201 root the new code writes is empty, so the upgrade cannot collide with existing state.
 #
 # Usage, from the repo root (point the RPCs at anvil forks or any read-only endpoint):
@@ -33,11 +35,48 @@ fail() {
 	failures=$((failures + 1))
 }
 
-# Prints label, slot, offset and type per line, with the AST id stripped from the type name.
+# Prints label, slot, offset and type per line, with the AST id stripped from the type name. Fails
+# when forge returns no layout, so an empty result means the contract has no sequential storage.
 layout() {
-	local root="$1" name="$2"
-	forge inspect --root "$root" "src/${name}.sol:${name}" storageLayout --json 2>/dev/null |
-		jq -r '.storage[] | "\(.label) slot=\(.slot) offset=\(.offset) \(.type | sub("\\)[0-9]+$"; ")"))"'
+	local root="$1" name="$2" json
+	json="$(forge inspect --root "$root" "src/${name}.sol:${name}" storageLayout --json)" ||
+		return 1
+	jq -er '.storage | if type == "array" then "ok" else empty end' <<<"$json" >/dev/null ||
+		return 1
+	jq -r '.storage[] | "\(.label) slot=\(.slot) offset=\(.offset) \(.type | sub("\\)[0-9]+$"; ")"))"' <<<"$json"
+}
+
+# Prints each struct that has an ERC-7201 annotation, as "<namespace> <fields>" on one line.
+namespaces() {
+	local dir="$1" files
+	files="$(grep -rl --include='*.sol' '@custom:storage-location erc7201:' \
+		"$dir/src" "$dir/vendor" 2>/dev/null || true)"
+	[[ -z "$files" ]] && return 0
+	while read -r file; do
+		awk '
+			/@custom:storage-location erc7201:/ { sub(/.*erc7201:/, ""); name = $1; body = ""; next }
+			name != "" { sub(/\/\/.*/, ""); gsub(/[ \t]+/, " "); body = body $0 }
+			name != "" && /}/ { print name body; name = "" }
+		' "$file"
+	done <<<"$files" | sort
+}
+
+check_namespaces() {
+	local base="$1" old new line count=0
+	old="$(namespaces "$base")"
+	new="$(namespaces "$PWD")"
+	[[ -n "$new" ]] || fail "found no ERC-7201 struct on this branch"
+	while read -r line; do
+		[[ -z "$line" ]] && continue
+		count=$((count + 1))
+		grep -qxF -- "$line" <<<"$new" || fail "ERC-7201 struct changed or removed: $line"
+	done <<<"$old"
+	echo "INFO compared $count ERC-7201 struct(s) from $BASE_REF with $(wc -l <<<"$new" | tr -d ' ') here"
+	if git diff --quiet "$BASE_REF" -- lib; then
+		echo "OK   lib is at the same versions as $BASE_REF"
+	else
+		fail "lib differs from $BASE_REF: compare the library structs by hand"
+	fi
 }
 
 # Extracts BASE_REF's sources into cache/ (gitignored) with git archive, which leaves the
@@ -45,24 +84,28 @@ layout() {
 check_layouts() {
 	local commit base
 	commit="$(git rev-parse --short "$BASE_REF")"
-	base="cache/storage-base-$commit"
+	base="cache/storage-layout-$commit"
 	if [[ ! -d "$base/src" ]]; then
 		mkdir -p "$base"
 		git archive "$commit" src foundry.toml | tar -x -C "$base"
 		ln -s "$PWD/lib" "$base/lib"
-		ln -s "$PWD/vendor" "$base/vendor"
+		if git cat-file -e "$commit:vendor" 2>/dev/null; then
+			git archive "$commit" vendor | tar -x -C "$base"
+		fi
 	fi
 	for name in "${CONTRACTS[@]}"; do
 		local old new
-		old="$(layout "$base" "$name")"
-		new="$(layout "$PWD" "$name")"
-		if [[ "$old" == "$new" ]]; then
-			echo "OK   $name sequential layout matches $BASE_REF ($commit): ${new//$'\n'/; }"
+		if ! old="$(layout "$base" "$name")" || ! new="$(layout "$PWD" "$name")"; then
+			fail "$name: forge returned no storage layout"
+		elif [[ "$old" == "$new" ]]; then
+			new="${new//$'\n'/; }"
+			echo "OK   $name sequential layout matches $BASE_REF ($commit): ${new:-none used}"
 		else
 			fail "$name layout differs from $BASE_REF"
 			diff <(echo "$old") <(echo "$new") || true
 		fi
 	done
+	check_namespaces "$base"
 }
 
 slot() {
@@ -110,9 +153,12 @@ check_hyperevm() {
 	registry="$(jq -r .hyperEVM.roleRegistry "$CONFIG")"
 	expect_slot "$rpc" "$adapter" 0 "$(pad "$registry")" "adapter slot 0 holds roleRegistry"
 	expect_slot "$rpc" "$token" 1 "$(pad "$registry")" "BeHYPE slot 1 holds roleRegistry"
-	local index
+	local index value
 	for index in 0 2; do
-		if [[ "$(slot "$rpc" "$token" "$index")" == "$ZERO" ]]; then
+		value="$(slot "$rpc" "$token" "$index")"
+		if [[ ! "$value" =~ ^0x[0-9a-fA-F]{64}$ ]]; then
+			fail "BeHYPE slot $index could not be read"
+		elif [[ "$value" == "$ZERO" ]]; then
 			fail "BeHYPE slot $index is empty, want stakingCore or withdrawManager"
 		else
 			echo "OK   BeHYPE slot $index is set"
