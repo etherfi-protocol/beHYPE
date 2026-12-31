@@ -43,6 +43,8 @@ abstract contract OFTControls is
         MESSAGE_OPERATOR
     }
 
+    error CreditRedirectNotSet();
+
     /// @dev Reverts unless the caller may change control configuration.
     function _checkControlAdmin() internal view virtual;
 
@@ -62,8 +64,11 @@ abstract contract OFTControls is
     // LayerZero module setters behind the existing roles
     // ---------------------------------------------------------------------------------------------
 
+    /// @notice Blacklist and Whitelist modes need an escrow first, so a blocked recipient's credit
+    /// goes to the escrow instead of to the recipient.
     function setAllowlistMode(AllowlistMode mode) external {
         _checkControlAdmin();
+        if (mode != AllowlistMode.Open) _requireEscrow(creditRedirectConfig().escrow);
         _setAllowlistMode(mode);
     }
 
@@ -77,8 +82,10 @@ abstract contract OFTControls is
         _setWhitelisted(params);
     }
 
+    /// @notice Sets the escrow. It cannot be cleared while the allowlist is enforced.
     function setCreditRedirectConfig(CreditRedirectConfig calldata config) external {
         _checkControlAdmin();
+        if (allowlistMode() != AllowlistMode.Open) _requireEscrow(config.escrow);
         _setCreditRedirectConfig(config);
     }
 
@@ -131,6 +138,15 @@ abstract contract OFTControls is
     function burn(Origin calldata origin, bytes32 payloadHash) external {
         _checkControlRole(ControlRole.MESSAGE_OPERATOR);
         _endpoint().burn(address(this), origin.srcEid, origin.sender, origin.nonce, payloadHash);
+    }
+
+    /// @dev Credit redirect reads this contract's own allowlist, never an external one.
+    function _isAllowlisted(address user) internal view override returns (bool) {
+        return isAllowlisted(user);
+    }
+
+    function _requireEscrow(address escrow) private pure {
+        if (escrow == address(0)) revert CreditRedirectNotSet();
     }
 
     function _endpoint() private view returns (ILayerZeroEndpointV2) {

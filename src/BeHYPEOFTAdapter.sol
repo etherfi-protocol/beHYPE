@@ -88,6 +88,8 @@ contract BeHYPEOFTAdapter is
         uint32 _srcEid
     ) internal virtual override whenNotPaused() returns (uint256 amountReceivedLD) {
         _requireLaneNotPaused(_srcEid);
+        // A transfer to address zero reverts, which would leave the message stuck in the endpoint.
+        if (_to == address(0)) _to = address(0xdead);
         _inflow(_srcEid, _to, _amountLD);
         _inflow(AGGREGATE_INBOUND_ID, _to, _amountLD);
         address recipient = _redirectCredit(_to, _amountLD);

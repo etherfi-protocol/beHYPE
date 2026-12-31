@@ -5,6 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {UUPSProxy} from "src/lib/UUPSProxy.sol";
 import {BeHYPEOFT} from "src/BeHYPEOFT.sol";
 import {LanePause} from "src/LanePause.sol";
+import {OFTControls} from "src/OFTControls.sol";
 import {IAllowlist} from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/IAllowlist.sol";
 import {
     ICreditRedirect
@@ -204,6 +205,38 @@ contract BeHYPEOFTControlsTest is Test {
         vm.expectRevert(ICreditRedirect.InvalidCreditRedirectConfig.selector);
         vm.prank(owner);
         oft.setCreditRedirectConfig(ICreditRedirect.CreditRedirectConfig(address(oft), address(0)));
+    }
+
+    function test_AllowlistMode_NeedsEscrow() public {
+        vm.startPrank(owner);
+        vm.expectRevert(OFTControls.CreditRedirectNotSet.selector);
+        oft.setAllowlistMode(IAllowlist.AllowlistMode.Blacklist);
+        vm.expectRevert(OFTControls.CreditRedirectNotSet.selector);
+        oft.setAllowlistMode(IAllowlist.AllowlistMode.Whitelist);
+        vm.stopPrank();
+
+        _armBlacklist();
+        ICreditRedirect.CreditRedirectConfig memory none;
+        vm.startPrank(owner);
+        vm.expectRevert(OFTControls.CreditRedirectNotSet.selector);
+        oft.setCreditRedirectConfig(none);
+        oft.setAllowlistMode(IAllowlist.AllowlistMode.Open);
+        oft.setCreditRedirectConfig(none);
+        vm.stopPrank();
+        assertEq(oft.creditRedirectConfig().escrow, address(0));
+    }
+
+    function test_CreditRedirect_UsesOwnAllowlist() public {
+        vm.startPrank(owner);
+        oft.setCreditRedirectConfig(
+            ICreditRedirect.CreditRedirectConfig(address(0xdead), escrowAccount)
+        );
+        oft.setAllowlistMode(IAllowlist.AllowlistMode.Blacklist);
+        vm.stopPrank();
+        vm.prank(lister);
+        oft.setBlacklisted(_params(bob));
+        _receive(HYPE_EID, bob, 2 ether);
+        assertEq(oft.balanceOf(escrowAccount), 2 ether);
     }
 
     function test_Whitelist_OnlyListedAccountsMove() public {

@@ -3,6 +3,7 @@ pragma solidity ^0.8.24;
 
 import {BaseTest, BeHYPEOFTAdapter, IRoleRegistry} from "test/Base.t.sol";
 import {LanePause} from "src/LanePause.sol";
+import {OFTControls} from "src/OFTControls.sol";
 import {IAllowlist} from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/IAllowlist.sol";
 import {
     ICreditRedirect
@@ -74,6 +75,12 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         _send(user, 10 ether, OP_EID);
         _receive(OP_EID, user2, 5 ether);
         assertEq(beHYPE.balanceOf(user2), 5 ether);
+    }
+
+    function test_Receive_ZeroRecipientGoesToDeadAddress() public {
+        _receive(OP_EID, address(0), 5 ether);
+        assertEq(beHYPE.balanceOf(address(0xdead)), 5 ether);
+        assertEq(beHYPE.balanceOf(address(adapter)), 995 ether);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -261,6 +268,17 @@ contract BeHYPEOFTAdapterControlsTest is BaseTest {
         _receive(OP_EID, user2, 3 ether);
         assertEq(beHYPE.balanceOf(user2), 0);
         assertEq(beHYPE.balanceOf(escrowAccount), 3 ether);
+    }
+
+    function test_AllowlistMode_NeedsEscrow() public {
+        vm.startPrank(admin);
+        vm.expectRevert(OFTControls.CreditRedirectNotSet.selector);
+        adapter.setAllowlistMode(IAllowlist.AllowlistMode.Blacklist);
+        adapter.setCreditRedirectConfig(
+            ICreditRedirect.CreditRedirectConfig(address(adapter), escrowAccount)
+        );
+        adapter.setAllowlistMode(IAllowlist.AllowlistMode.Blacklist);
+        vm.stopPrank();
     }
 
     // ---------------------------------------------------------------------------------------------
