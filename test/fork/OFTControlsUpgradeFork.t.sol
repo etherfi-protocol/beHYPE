@@ -20,6 +20,7 @@ import {LanePause} from "src/LanePause.sol";
 import {
     IRateLimiter
 } from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/IRateLimiter.sol";
+import {CutOffChain} from "script/oft-controls/CutOffChain.s.sol";
 import {UpgradeBatch} from "script/oft-controls/UpgradeBatch.s.sol";
 import {OFTControlsBatchBuilder} from "script/oft-controls/OFTControlsBatchBuilder.sol";
 
@@ -27,10 +28,30 @@ interface IEndpointExtras {
     function delegates(address oapp) external view returns (address);
 }
 
+contract ForkCutOffChain is CutOffChain {
+    function _root() internal pure override returns (string memory) {
+        return "cache/oft-controls-test/fork/";
+    }
+}
+
+/// @dev Calls the endpoint as LayerZero's executor does, with a fixed gas limit. With `isolate` on,
+/// each call from the test is its own transaction, so every account and slot starts cold.
+contract GasProbe {
+    function deliver(address endpoint, bytes calldata data, uint256 limit)
+        external
+        returns (bool ok, uint256 used)
+    {
+        uint256 start = gasleft();
+        (ok,) = endpoint.call{gas: limit}(data);
+        used = start - gasleft();
+    }
+}
+
 /**
  * @dev Fork tests for the OFT controls upgrade through the real authority path: the HyperEVM batch
  * goes through BeHYPETimelock (guardian Safe schedules, 1,800 s wait, guardian Safe executes), the
- * OP upgrade through the OFT owner Safe. Both use the calls UpgradeBatch.s.sol builds.
+ * OP upgrade through the OFT owner Safe. Both use the calls UpgradeBatch.s.sol builds. The tests
+ * write only to cache/.
  *
  * HYPEREVM_RPC defaults to the public HyperEVM RPC; the test pins a big block (30M gas) because
  * small blocks cap gas at 3M. OPTIMISM_RPC must be set or the OP test is skipped. Run each chain
@@ -54,8 +75,6 @@ contract OFTControlsUpgradeForkTest is Test {
     address internal constant PAUSER_EOA = 0x9AF1298993DC1f397973C62A5D47a284CF76844D;
     address internal constant REVOKED_PAUSER_EOA = 0xb700d555DDcB806634617f861f01fE8F47aA33Ef;
     address internal constant LISTER = address(0xF002);
-    address internal constant OPERATOR = address(0xF003);
-    address internal constant ESCROW = address(0xE5C0);
     uint32 internal constant HYPE_EID = 30367;
     uint32 internal constant OP_EID = 30111;
     uint32 internal constant SCROLL_EID = 30214;
@@ -93,7 +112,8 @@ contract OFTControlsUpgradeForkTest is Test {
 
         OFTControlsBatchBuilder.HyperEVMPlan memory plan =
             batch.buildHyperEVM(cfg, adapterImpl, tokenImpl);
-        assertEq(plan.calls.length, 10, "2 upgrades, setOFTAdapter, 3 grants, 1 revoke, 3 config");
+        assertEq(plan.calls.length, 11, "2 upgrades, setOFTAdapter, 4 grants, 1 revoke, 3 config");
+        assertEq(plan.ownerCalls.length, 0, "no closed lanes");
         assertEq(plan.delay, 1800);
         _scheduleWaitExecute(plan);
         OFTControlsBatchBuilder.HyperEVMPlan memory again =
@@ -119,7 +139,7 @@ contract OFTControlsUpgradeForkTest is Test {
         _revert(s);
         _unconfiguredLaneReverts(ADAPTER, HYPE_OWNER_SAFE);
         _revert(s);
-        _escrowAndBlacklist(ADAPTER, OP_EID);
+        _escrowAndBlacklist(ADAPTER, OP_EID, GUARDIAN_SAFE);
         _revert(s);
         _laneLimits(ADAPTER, OP_EID);
         _revert(s);
@@ -127,7 +147,9 @@ contract OFTControlsUpgradeForkTest is Test {
         _revert(s);
         _lanePause(ADAPTER, OP_EID, GUARDIAN_SAFE);
         _revert(s);
-        _messageOperations(ADAPTER, OP_EID);
+        _messageOperations(ADAPTER, OP_EID, GUARDIAN_SAFE);
+        _revert(s);
+        _cutOff(ADAPTER, OP_EID);
         _revert(s);
         _revokeAndRestorePauser();
         _revert(s);
@@ -206,6 +228,18 @@ contract OFTControlsUpgradeForkTest is Test {
         assertEq(IERC20Metadata(TOKEN).balanceOf(recipient), 1 ether);
     }
 
+    /// forge-config: default.isolate = true
+    function test_HyperEVM_DeliveryGasFitsEnforcedOptions() external {
+        vm.createSelectFork(
+            vm.envOr("HYPEREVM_RPC", string("https://rpc.hyperliquid.xyz/evm")), HYPE_BLOCK
+        );
+        _setUpBatch();
+        address endpoint = address(BeHYPEOFTAdapter(ADAPTER).endpoint());
+        address adapterImpl = address(new BeHYPEOFTAdapter(TOKEN, endpoint));
+        batch.simulateHyperEVM(batch.buildHyperEVM(cfg, adapterImpl, address(new BeHYPE())));
+        _deliveryGas(ADAPTER, OP_EID, GUARDIAN_SAFE, 200_000);
+    }
+
     // ---------------------------------------------------------------------------------------------
     // Optimism: OFT through its owner Safe
     // ---------------------------------------------------------------------------------------------
@@ -226,13 +260,18 @@ contract OFTControlsUpgradeForkTest is Test {
         (OFTControlsBatchBuilder.Call[] memory calls, address owner) =
             batch.buildOptimism(cfg, impl);
         assertEq(owner, OP_OWNER_SAFE);
-        assertEq(calls.length, 7, "upgrade, 3 grants, lane limits, credit redirect, mode");
+        assertEq(calls.length, 9, "upgrade, 4 grants, limits, redirect, mode, compose gas");
         batch.runAs(OP_OWNER_SAFE, calls);
         (OFTControlsBatchBuilder.Call[] memory again,) = batch.buildOptimism(cfg, impl);
         assertEq(again.length, 0, "second build is empty");
 
         assertEq(vm.load(OP_OFT, IMPL_SLOT), bytes32(uint256(uint160(impl))));
         assertEq(_fingerprint(OP_OFT), before, "OFT state survives");
+        assertEq(
+            BeHYPEOFT(OP_OFT).enforcedOptions(HYPE_EID, 2),
+            hex"00030100110100000000000000000000000000030d40",
+            "200,000 gas for a compose delivery to HyperEVM"
+        );
         for (uint256 slot = 0; slot < 3; ++slot) {
             assertEq(vm.load(OP_OFT, bytes32(slot)), bytes32(0));
         }
@@ -242,13 +281,27 @@ contract OFTControlsUpgradeForkTest is Test {
         _revert(s);
         _unconfiguredLaneReverts(OP_OFT, OP_OWNER_SAFE);
         _revert(s);
-        _escrowAndBlacklist(OP_OFT, HYPE_EID);
+        _escrowAndBlacklist(OP_OFT, HYPE_EID, OP_OWNER_SAFE);
         _revert(s);
         _laneLimits(OP_OFT, HYPE_EID);
         _revert(s);
         _lanePause(OP_OFT, HYPE_EID, _opUnpauser());
         _revert(s);
-        _messageOperations(OP_OFT, HYPE_EID);
+        _messageOperations(OP_OFT, HYPE_EID, OP_OWNER_SAFE);
+        _revert(s);
+        _cutOff(OP_OFT, HYPE_EID);
+    }
+
+    /// forge-config: default.isolate = true
+    function test_Optimism_DeliveryGasFitsEnforcedOptions() external {
+        string memory rpc = vm.envOr("OPTIMISM_RPC", string(""));
+        vm.skip(bytes(rpc).length == 0);
+        vm.createSelectFork(rpc, OP_BLOCK);
+        _setUpBatch();
+        address impl = address(new BeHYPEOFT(address(BeHYPEOFT(OP_OFT).endpoint())));
+        (OFTControlsBatchBuilder.Call[] memory calls,) = batch.buildOptimism(cfg, impl);
+        batch.runAs(OP_OWNER_SAFE, calls);
+        _deliveryGas(OP_OFT, HYPE_EID, OP_OWNER_SAFE, 170_000);
     }
 
     // ---------------------------------------------------------------------------------------------
@@ -316,10 +369,10 @@ contract OFTControlsUpgradeForkTest is Test {
         assertEq(token.balanceOf(recipient), received + 2 ether);
     }
 
-    function _escrowAndBlacklist(address app, uint32 eid) internal {
+    function _escrowAndBlacklist(address app, uint32 eid, address escrow) internal {
         OFTControls control = OFTControls(app);
         assertEq(uint8(control.allowlistMode()), uint8(IAllowlist.AllowlistMode.Blacklist));
-        assertEq(control.creditRedirectConfig().escrow, ESCROW);
+        assertEq(control.creditRedirectConfig().escrow, escrow);
         assertEq(control.creditRedirectConfig().allowlist, app);
         IERC20Metadata token = IERC20Metadata(OFTControlsApp(app).token());
         _fund(app, holder, 10 ether);
@@ -329,10 +382,10 @@ contract OFTControlsUpgradeForkTest is Test {
         vm.stopPrank();
         _expectSendRevert(app, eid, IAllowlist.NotAllowlisted.selector);
 
-        uint256 escrowBefore = token.balanceOf(ESCROW);
+        uint256 escrowBefore = token.balanceOf(escrow);
         _deliverOk(app, eid, recipient, 3 ether);
         assertEq(token.balanceOf(recipient), 0);
-        assertEq(token.balanceOf(ESCROW), escrowBefore + 3 ether);
+        assertEq(token.balanceOf(escrow), escrowBefore + 3 ether);
     }
 
     function _laneLimits(address app, uint32 eid) internal {
@@ -372,9 +425,76 @@ contract OFTControlsUpgradeForkTest is Test {
         _deliverOk(app, eid, recipient, 1 ether);
     }
 
+    /// @dev Each delivery must fit 80% of the lzReceive gas the source chain enforces: 170,000 for
+    /// a plain transfer and `composeGas` for one with a compose message.
+    function _deliveryGas(address app, uint32 eid, address escrow, uint256 composeGas) internal {
+        IERC20Metadata token = IERC20Metadata(OFTControlsApp(app).token());
+        assertEq(token.balanceOf(recipient), 0);
+        deal(address(token), escrow, 0);
+        vm.prank(LISTER);
+        OFTControls(app).setBlacklisted(_params(holder));
+
+        bytes memory compose = abi.encodePacked(bytes32(uint256(1)), new bytes(256));
+        uint256 s = vm.snapshotState();
+        _measure(app, eid, recipient, "", 170_000, "new recipient");
+        _revert(s);
+        _measure(app, eid, holder, "", 170_000, "redirect to an empty escrow");
+        assertEq(token.balanceOf(escrow), 1 ether);
+        _revert(s);
+        _measure(app, eid, recipient, compose, composeGas, "new recipient with compose");
+        _revert(s);
+        _measure(app, eid, holder, compose, composeGas, "redirect with compose");
+        assertEq(token.balanceOf(escrow), 1 ether);
+    }
+
+    function _measure(
+        address app,
+        uint32 eid,
+        address to,
+        bytes memory compose,
+        uint256 enforcedGas,
+        string memory label
+    ) internal {
+        ILayerZeroEndpointV2 ep = ILayerZeroEndpointV2(OFTControlsApp(app).endpoint());
+        bytes32 sender = OFTControlsApp(app).peers(eid);
+        Origin memory origin = Origin(eid, sender, ep.inboundNonce(app, eid, sender) + 1);
+        (bytes32 guid, bytes memory message) = _packet(origin.nonce, to, 1 ether);
+        message = abi.encodePacked(message, compose);
+        _verify(app, origin, keccak256(abi.encodePacked(guid, message)));
+        bytes memory data = abi.encodeCall(ep.lzReceive, (origin, app, guid, message, ""));
+        (bool ok, uint256 used) = new GasProbe().deliver(address(ep), data, enforcedGas * 80 / 100);
+        assertTrue(ok, label);
+        emit log_named_uint(label, used);
+    }
+
+    /// @dev Runs the cut-off script's simulation, then checks both directions at the real endpoint.
+    function _cutOff(address app, uint32 eid) internal {
+        _fund(app, holder, 10 ether);
+        SendParam memory params = _sendParam(eid, 1 ether);
+        MessagingFee memory fee = OFTControlsApp(app).quoteSend(params, false);
+        ILayerZeroEndpointV2 ep = ILayerZeroEndpointV2(OFTControlsApp(app).endpoint());
+        (address oldLib,) = ep.getReceiveLibrary(app, eid);
+        bytes32 sender = OFTControlsApp(app).peers(eid);
+        Origin memory origin = Origin(eid, sender, ep.inboundNonce(app, eid, sender) + 1);
+        (bytes32 guid, bytes memory message) = _packet(origin.nonce, recipient, 1 ether);
+        _verify(app, origin, keccak256(abi.encodePacked(guid, message)));
+
+        new ForkCutOffChain().cutOff("fork", app, eid);
+
+        vm.expectRevert(abi.encodeWithSelector(LanePause.LanePaused.selector, eid));
+        vm.prank(holder);
+        OFTControlsApp(app).send{value: fee.nativeFee}(params, fee, holder);
+        vm.expectRevert(abi.encodeWithSelector(LanePause.LanePaused.selector, eid));
+        ep.lzReceive(origin, app, guid, message, "");
+        ++origin.nonce;
+        vm.expectRevert(abi.encodeWithSignature("LZ_InvalidReceiveLibrary()"));
+        vm.prank(oldLib);
+        ep.verify(origin, app, guid);
+    }
+
     /// @dev Builds real packet state at the endpoint (verified as the receive library), then runs
-    /// clear, burn, nilify and skip through the role-gated wrappers.
-    function _messageOperations(address app, uint32 eid) internal {
+    /// clear, burn and nilify through the role-gated wrappers.
+    function _messageOperations(address app, uint32 eid, address operator) internal {
         OFTControls control = OFTControls(app);
         ILayerZeroEndpointV2 ep = ILayerZeroEndpointV2(OFTControlsApp(app).endpoint());
         bytes32 sender = OFTControlsApp(app).peers(eid);
@@ -386,7 +506,7 @@ contract OFTControlsUpgradeForkTest is Test {
         _verify(app, Origin(eid, sender, n), keccak256(abi.encodePacked(guidA, msgA)));
         _verify(app, Origin(eid, sender, n + 1), keccak256(abi.encodePacked(guidB, msgB)));
 
-        vm.startPrank(OPERATOR);
+        vm.startPrank(operator);
         control.clear(Origin(eid, sender, n + 1), guidB, msgB);
         assertEq(
             ep.inboundPayloadHash(app, eid, sender, n + 1), bytes32(0), "clear removed the payload"
@@ -399,13 +519,11 @@ contract OFTControlsUpgradeForkTest is Test {
         bytes32 hashC = keccak256(abi.encodePacked(guidC, msgC));
         vm.stopPrank();
         _verify(app, Origin(eid, sender, n + 2), hashC);
-        vm.startPrank(OPERATOR);
+        vm.startPrank(operator);
         control.nilify(Origin(eid, sender, n + 2), hashC);
         assertEq(
             ep.inboundPayloadHash(app, eid, sender, n + 2), NIL_PAYLOAD_HASH, "nilify marked it nil"
         );
-        control.skip(Origin(eid, sender, n + 3));
-        assertEq(ep.lazyInboundNonce(app, eid, sender), n + 3, "skip moved the lazy nonce");
         vm.stopPrank();
         assertEq(
             IERC20Metadata(OFTControlsApp(app).token()).balanceOf(recipient), 0, "nothing credited"
@@ -458,8 +576,6 @@ contract OFTControlsUpgradeForkTest is Test {
 
     function _expectUnauthorized(OFTControls control, Origin memory origin) internal {
         vm.startPrank(LISTER);
-        vm.expectRevert();
-        control.skip(origin);
         vm.expectRevert();
         control.clear(origin, bytes32(0), "");
         vm.expectRevert();

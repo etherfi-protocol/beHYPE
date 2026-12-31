@@ -1,20 +1,23 @@
 {
-  "_note": "Fork test inputs for script/oft-controls/UpgradeBatch.s.sol. The holder, escrow and limit values are placeholders for the fork tests only, not a proposal. config/oft-controls.json holds the production inputs.",
+  "_note": "Fork test inputs for script/oft-controls/UpgradeBatch.s.sol. The limits and the 0xF002 lister are placeholders for the fork tests only. The Scroll supply check is off here so that the tests need one RPC; config/oft-controls.json holds the production inputs.",
   "hyperEVM": {
-    "chainId": "999",
+    "eid": 30367,
     "adapter": "0x637De4A55cdD37700F9B54451B709b01040D48dF",
     "token": "0xd8FC8F0b03eBA61F64D08B0bef69d80916E5DdA9",
     "roleRegistry": "0x90102473a816A01A9fB0809F2289438B2e294F76",
     "timelock": "0xA24aF73EaDD17997EeEdbEd36672e996544D2DE4",
     "proposer": "0x2fC76670da4A6788f51DA6642D57549032f61e7C",
     "salt": "beHYPE OFT controls fork test",
-    "escrow": "0x000000000000000000000000000000000000E5C0",
+    "escrow": "0x2fC76670da4A6788f51DA6642D57549032f61e7C",
     "allowlistMode": "Blacklist",
     "aggregateInbound": {
       "limit": "5050000000000000000000",
       "window": "86400"
     },
     "grants": {
+      "PROTOCOL_PAUSER": [
+        "0x2fC76670da4A6788f51DA6642D57549032f61e7C"
+      ],
       "OFT_BLACKLISTER": [
         "0x000000000000000000000000000000000000F002"
       ],
@@ -22,7 +25,7 @@
         "0x000000000000000000000000000000000000F002"
       ],
       "OFT_MESSAGE_OPERATOR": [
-        "0x000000000000000000000000000000000000F003"
+        "0x2fC76670da4A6788f51DA6642D57549032f61e7C"
       ]
     },
     "revokes": {
@@ -56,16 +59,24 @@
         "inbound": {
           "limit": "100000000000000000000",
           "window": "86400"
+        },
+        "uncontrolledSource": {
+          "rpcEnv": "SCROLL_RPC",
+          "token": "0xA519AfBc91986c0e7501d7e34968FEE51CD901aC",
+          "acceptSupplyAboveLimit": true
         }
       }
     ]
   },
   "optimism": {
-    "chainId": "10",
+    "eid": 30111,
     "oft": "0xA519AfBc91986c0e7501d7e34968FEE51CD901aC",
-    "escrow": "0x000000000000000000000000000000000000E5C0",
+    "escrow": "0x764682c769CcB119349d92f1B63ee1c03d6AECFf",
     "allowlistMode": "Blacklist",
     "grants": {
+      "PROTOCOL_PAUSER": [
+        "0x764682c769CcB119349d92f1B63ee1c03d6AECFf"
+      ],
       "BLACKLISTER": [
         "0x000000000000000000000000000000000000F002"
       ],
@@ -73,7 +84,7 @@
         "0x000000000000000000000000000000000000F002"
       ],
       "MESSAGE_OPERATOR": [
-        "0x000000000000000000000000000000000000F003"
+        "0x764682c769CcB119349d92f1B63ee1c03d6AECFf"
       ]
     },
     "revokes": {
@@ -91,7 +102,8 @@
         "inbound": {
           "limit": "5000000000000000000000",
           "window": "86400"
-        }
+        },
+        "composeGas": 200000
       }
     ]
   }
