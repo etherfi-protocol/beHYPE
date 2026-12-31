@@ -38,15 +38,19 @@ Core staking contract
 
 ### BeHYPETimelock
 
-Timelock with 3 day delay controlling all contract updates and 
+Timelock with a 30 minute (1,800 second) delay controlling all contract updates and protocol roles
 
 ## Cross Chain
 
 - `BeHYPEOFTAdapter` deployed to hyperEVM 
 - `BeHYPEOFT` deployed to scroll for ether.fi cash integration
+- `BeHYPEOFT` also deployed to optimism at the same address
 - `L2BeHYPEOAppStaker` entry point for minting beHYPE on scroll with WHYPE
 - `L1BeHYPEOAppStaker` receives HYPE and staking metadata from L2BeHYPEOAppStaker on hyperEVM.
 HYPE is staked for beHYPE and the beHYPE is bridged back to the specified staker on scroll. 
+
+The upgrade steps, the limits and the incident runbook for the bridge are in
+[script/oft-controls/README.md](script/oft-controls/README.md).
 
 ## Contract Deployed Addresses
 

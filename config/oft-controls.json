@@ -1,0 +1,108 @@
+{
+  "_note": "Inputs for script/oft-controls/UpgradeBatch.s.sol; script/oft-controls/README.md explains every field. Amounts are wei strings, windows are seconds. The script refuses to build while an amount or window is empty. It reads live state and emits only calls that change it. Nothing in this file changes a chain by itself.",
+  "hyperEVM": {
+    "eid": 30367,
+    "adapter": "0x637De4A55cdD37700F9B54451B709b01040D48dF",
+    "token": "0xd8FC8F0b03eBA61F64D08B0bef69d80916E5DdA9",
+    "roleRegistry": "0x90102473a816A01A9fB0809F2289438B2e294F76",
+    "timelock": "0xA24aF73EaDD17997EeEdbEd36672e996544D2DE4",
+    "proposer": "0x2fC76670da4A6788f51DA6642D57549032f61e7C",
+    "salt": "beHYPE OFT controls v1",
+    "escrow": "0x2fC76670da4A6788f51DA6642D57549032f61e7C",
+    "allowlistMode": "Blacklist",
+    "aggregateInbound": {
+      "limit": "5100000000000000000000",
+      "window": "86400"
+    },
+    "grants": {
+      "PROTOCOL_PAUSER": [
+        "0x2fC76670da4A6788f51DA6642D57549032f61e7C"
+      ],
+      "OFT_BLACKLISTER": [
+        "0x2fC76670da4A6788f51DA6642D57549032f61e7C"
+      ],
+      "OFT_WHITELISTER": [
+        "0x2fC76670da4A6788f51DA6642D57549032f61e7C"
+      ],
+      "OFT_MESSAGE_OPERATOR": [
+        "0x2fC76670da4A6788f51DA6642D57549032f61e7C"
+      ]
+    },
+    "revokes": {
+      "PROTOCOL_PAUSER": [],
+      "PROTOCOL_ADMIN": []
+    },
+    "lanes": [
+      {
+        "name": "optimism",
+        "eid": 30111,
+        "closed": false,
+        "outbound": {
+          "limit": "15000000000000000000000",
+          "window": "86400"
+        },
+        "inbound": {
+          "limit": "5000000000000000000000",
+          "window": "86400"
+        }
+      },
+      {
+        "name": "scroll",
+        "eid": 30214,
+        "closed": false,
+        "outbound": {
+          "limit": "100000000000000000000",
+          "window": "86400"
+        },
+        "inbound": {
+          "limit": "100000000000000000000",
+          "window": "86400"
+        },
+        "uncontrolledSource": {
+          "rpcEnv": "SCROLL_RPC",
+          "token": "0xA519AfBc91986c0e7501d7e34968FEE51CD901aC",
+          "acceptSupplyAboveLimit": false
+        }
+      }
+    ]
+  },
+  "optimism": {
+    "eid": 30111,
+    "oft": "0xA519AfBc91986c0e7501d7e34968FEE51CD901aC",
+    "escrow": "0x764682c769CcB119349d92f1B63ee1c03d6AECFf",
+    "allowlistMode": "Blacklist",
+    "grants": {
+      "PROTOCOL_PAUSER": [
+        "0x764682c769CcB119349d92f1B63ee1c03d6AECFf"
+      ],
+      "BLACKLISTER": [
+        "0x764682c769CcB119349d92f1B63ee1c03d6AECFf"
+      ],
+      "WHITELISTER": [
+        "0x764682c769CcB119349d92f1B63ee1c03d6AECFf"
+      ],
+      "MESSAGE_OPERATOR": [
+        "0x764682c769CcB119349d92f1B63ee1c03d6AECFf"
+      ]
+    },
+    "revokes": {
+      "PROTOCOL_PAUSER": []
+    },
+    "lanes": [
+      {
+        "name": "hyperEVM",
+        "eid": 30367,
+        "closed": false,
+        "outbound": {
+          "limit": "5000000000000000000000",
+          "window": "86400"
+        },
+        "inbound": {
+          "limit": "15000000000000000000000",
+          "window": "86400"
+        },
+        "composeGas": 200000
+      }
+    ]
+  }
+}

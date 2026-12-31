@@ -36,3 +36,6 @@ coverage.json
 
 # Gas reports
 gas-report.txt
+
+# Incident transactions from script/oft-controls/cut-off-chain.sh
+output/oft-controls/cut-off/

@@ -11,6 +11,7 @@ import {PausableUpgradeable} from "lib/openzeppelin-contracts-upgradeable/contra
 import {Origin} from "lib/devtools/packages/oapp-evm/contracts/oapp/OAppReceiver.sol";
 import {LayerZeroEndpointMock} from "./mock/LayerZeroEndpointMock.sol";
 import {Ownable} from "lib/openzeppelin-contracts/contracts/access/Ownable.sol";
+import {IRateLimiter} from "@layerzerolabs/utils-evm-contracts/contracts/interfaces/IRateLimiter.sol";
 
 contract BeHYPEOFTTest is Test {
     
@@ -30,6 +31,9 @@ contract BeHYPEOFTTest is Test {
             address(beHYPEOFTImpl),
             abi.encodeWithSelector(BeHYPEOFT.initialize.selector, "BeHYPE Token", "BeHYPE", guardian)
         )));
+        // Rate limiter ids start closed; these tests do not cover limits, so turn the limiter off.
+        vm.prank(guardian);
+        beHYPEOFT.setRateLimitGlobalConfig(IRateLimiter.RateLimitGlobalConfig(false, true));
         
         vm.deal(user, 10 ether);
         vm.deal(user2, 10 ether);

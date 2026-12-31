@@ -1,0 +1,62 @@
+{
+  "_note": "Template for test/OFTControlsBatchBuilder.t.sol, which replaces each @NAME.",
+  "hyperEVM": {
+    "eid": 30367,
+    "adapter": "@ADAPTER",
+    "token": "@TOKEN",
+    "roleRegistry": "@REGISTRY",
+    "timelock": "@TIMELOCK",
+    "proposer": "@PROPOSER",
+    "salt": "unit",
+    "escrow": "@HYPE_ESCROW",
+    "allowlistMode": "@MODE",
+    "aggregateInbound": { "limit": "@AGGREGATE", "window": "86400" },
+    "grants": {
+      "PROTOCOL_PAUSER": [@HYPE_PAUSERS],
+      "OFT_BLACKLISTER": ["@SAFE"],
+      "OFT_WHITELISTER": ["@SAFE"],
+      "OFT_MESSAGE_OPERATOR": ["@HYPE_OPERATOR"]
+    },
+    "revokes": { "PROTOCOL_PAUSER": [@HYPE_REVOKES], "PROTOCOL_ADMIN": [] },
+    "lanes": [
+      {
+        "name": "optimism",
+        "eid": @HYPE_LANE_EID,
+        "closed": @HYPE_CLOSED,
+        "outbound": { "limit": "@HYPE_OUT", "window": "@WINDOW" },
+        "inbound": { "limit": "@HYPE_IN", "window": "86400" }
+      },
+      {
+        "name": "scroll",
+        "eid": 30214,
+        "closed": @SCROLL_CLOSED,
+        "outbound": { "limit": "100000000000000000000", "window": "86400" },
+        "inbound": { "limit": "100000000000000000000", "window": "86400" },
+        "@SOURCE": { "rpcEnv": "UNUSED", "token": "@TOKEN", "acceptSupplyAboveLimit": @ACCEPT }
+      }
+    ]
+  },
+  "optimism": {
+    "eid": 30111,
+    "oft": "@OFT",
+    "escrow": "@OP_ESCROW",
+    "allowlistMode": "@MODE",
+    "grants": {
+      "PROTOCOL_PAUSER": [@OP_PAUSERS],
+      "BLACKLISTER": ["@SAFE"],
+      "WHITELISTER": ["@SAFE"],
+      "MESSAGE_OPERATOR": ["@OP_OPERATOR"]
+    },
+    "revokes": { "PROTOCOL_PAUSER": [@OP_REVOKES] },
+    "lanes": [
+      {
+        "name": "hyperEVM",
+        "eid": 30367,
+        "closed": @OP_CLOSED,
+        "outbound": { "limit": "@OP_OUT", "window": "86400" },
+        "inbound": { "limit": "@OP_IN", "window": "86400" },
+        "composeGas": @COMPOSE_GAS
+      }
+    ]
+  }
+}
