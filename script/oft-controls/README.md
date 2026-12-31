@@ -32,7 +32,7 @@ delay is 1,800 seconds (30 minutes).
 
 - `HYPEREVM_RPC`, `OPTIMISM_RPC` and `SCROLL_RPC` set to private RPC URLs.
 - `git submodule update --init --recursive`, `jq`, and Foundry.
-- Every limit and window filled in `config/oft-controls.json`.
+- Limits in `config/oft-controls.json` that still fit current transfers. See "Current limits" below.
 - A deployer account on HyperEVM that uses big blocks. Deploying the adapter needs about 5M gas and a
   small block holds 3M. Switch the account with the HyperCore action `evmUserModify` and
   `usingBigBlocks: true`, and switch it back afterwards.
@@ -116,10 +116,36 @@ Scroll supply is zero.
 
 ## Limits and lists
 
+### Current limits
+
+Each limit is in beHYPE over a window of 86,400 seconds (24 hours).
+
+| Path | Limit | Set on |
+|------|-------|--------|
+| Optimism to HyperEVM | 5,000 | Optimism outbound, HyperEVM inbound |
+| HyperEVM to Optimism | 15,000 | HyperEVM outbound, Optimism inbound |
+| HyperEVM and Scroll, each direction | 100 | HyperEVM only |
+| All receipts on HyperEVM together | 5,000 | HyperEVM aggregate inbound |
+
+Basis, from the on-chain transfers of the 180 days from 2026-07-04 to 2026-12-31:
+
+| Path | Largest single transfer | Largest total in 24 hours |
+|------|-------------------------|---------------------------|
+| Optimism to HyperEVM | 1,059 beHYPE | 1,880 beHYPE |
+| HyperEVM to Optimism | 9,761 beHYPE | 9,832 beHYPE |
+
+These limits would have refused none of those transfers. On 2026-12-31 the adapter held 52,163 beHYPE and
+the Scroll supply was about 2.6 beHYPE.
+
+A transfer above its lane's limit must be split, or the limit raised first. Raising a limit on HyperEVM
+takes the 30 minute timelock delay.
+
+### Rules
+
 - A new limit applies to usage that has already decayed at the old rate. You do not need to call
   `checkpointRateLimits` first.
-- A transfer above a limit never fits, however long it waits. Raise the receiving side before the
-  sending side, and lower the sending side first.
+- Raise the receiving side of a lane before the sending side. When you lower a limit, lower the sending
+  side first.
 - A closed rate limit still passes messages with a zero amount. That is why `closed: true` also sets the
   peer to zero, which stops sends and receipts of any amount. Only the contract owner can set a peer, so
   on HyperEVM the adapter owner Safe gets its own bundle.

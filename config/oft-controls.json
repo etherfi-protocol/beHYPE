@@ -11,8 +11,8 @@
     "escrow": "0x2fC76670da4A6788f51DA6642D57549032f61e7C",
     "allowlistMode": "Blacklist",
     "aggregateInbound": {
-      "limit": "",
-      "window": ""
+      "limit": "5000000000000000000000",
+      "window": "86400"
     },
     "grants": {
       "PROTOCOL_PAUSER": [
@@ -38,12 +38,12 @@
         "eid": 30111,
         "closed": false,
         "outbound": {
-          "limit": "",
-          "window": ""
+          "limit": "15000000000000000000000",
+          "window": "86400"
         },
         "inbound": {
-          "limit": "",
-          "window": ""
+          "limit": "5000000000000000000000",
+          "window": "86400"
         }
       },
       {
@@ -51,12 +51,12 @@
         "eid": 30214,
         "closed": false,
         "outbound": {
-          "limit": "",
-          "window": ""
+          "limit": "100000000000000000000",
+          "window": "86400"
         },
         "inbound": {
-          "limit": "",
-          "window": ""
+          "limit": "100000000000000000000",
+          "window": "86400"
         },
         "uncontrolledSource": {
           "rpcEnv": "SCROLL_RPC",
@@ -94,12 +94,12 @@
         "eid": 30367,
         "closed": false,
         "outbound": {
-          "limit": "",
-          "window": ""
+          "limit": "5000000000000000000000",
+          "window": "86400"
         },
         "inbound": {
-          "limit": "",
-          "window": ""
+          "limit": "15000000000000000000000",
+          "window": "86400"
         },
         "composeGas": 200000
       }
