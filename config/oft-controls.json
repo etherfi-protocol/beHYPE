@@ -11,7 +11,7 @@
     "escrow": "0x2fC76670da4A6788f51DA6642D57549032f61e7C",
     "allowlistMode": "Blacklist",
     "aggregateInbound": {
-      "limit": "5000000000000000000000",
+      "limit": "5100000000000000000000",
       "window": "86400"
     },
     "grants": {

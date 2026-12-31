@@ -125,7 +125,11 @@ Each limit is in beHYPE over a window of 86,400 seconds (24 hours).
 | Optimism to HyperEVM | 5,000 | Optimism outbound, HyperEVM inbound |
 | HyperEVM to Optimism | 15,000 | HyperEVM outbound, Optimism inbound |
 | HyperEVM and Scroll, each direction | 100 | HyperEVM only |
-| All receipts on HyperEVM together | 5,000 | HyperEVM aggregate inbound |
+| All receipts on HyperEVM together | 5,100 | HyperEVM aggregate inbound |
+
+The total is 100 above the Optimism lane, so holders on Scroll can still leave when Optimism has used its
+whole limit. Used capacity refills steadily, so a lane that starts unused can pass close to twice its limit in
+24 hours.
 
 Basis, from the on-chain transfers of the 180 days from 2026-07-04 to 2026-12-31:
 
