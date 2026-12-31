@@ -20,6 +20,7 @@ interface IApp {
  *   forge script script/oft-controls/DeployImpl.s.sol --rpc-url $HYPEREVM_RPC \
  *     --ledger --sender <deployer> --broadcast --verify
  *
+ * On HyperEVM the deployer must use big blocks; see README.md in this folder.
  * Pass the printed addresses to UpgradeBatch.s.sol as ADAPTER_IMPL and BEHYPE_IMPL, or OFT_IMPL.
  */
 contract DeployImpl is Script {
